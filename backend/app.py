@@ -298,6 +298,8 @@ def serve_react(path):
 # routes; the download routes above (export + sample CSVs) stay on Flask
 # because React calls them directly as same-origin downloads.
 from backend.api_routes import init_api
+import utils.transport
+import utils.session
 init_api(app, login_manager)
 
 

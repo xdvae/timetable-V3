@@ -33,8 +33,6 @@ coverage/
 
 # ---------- Environment / secrets ----------
 # Local secrets only. .env.example is documentation and stays committed.
-.env
-.env.*
 !.env.example
 
 # ---------- Node ----------
@@ -79,7 +77,6 @@ Thumbs.db
 Desktop.ini
 
 # ---------- Editors (configs stay committable) ----------
-.vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
 .idea/
@@ -94,3 +91,4 @@ Desktop.ini
 
 # Generated session-signing key (created when SECRET_KEY is not set)
 backend/instance/secret_key
+config.bat
