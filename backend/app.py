@@ -227,6 +227,8 @@ def create_app(testing=None, database_url=None):
         abort(404)
 
     from backend.api_routes import init_api
+import utils.transport
+import utils.session
     init_api(flask_app, lm)
     flask_app.login_manager = lm
     return flask_app
