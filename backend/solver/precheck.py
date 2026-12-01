@@ -114,7 +114,8 @@ def check_rooms(sessions: Sequence[Dict], rooms, num_days: int,
                     f"{kind.title()} rooms are overbooked: {_plural(n_blocks, f'{L}-period block')} "
                     f"({hours} hours/week) need {kind} rooms{size_note}, but your "
                     f"{_plural(len(cset), kind + ' room')} can host at most {cap_h} hours "
-                    f"({per_room} blocks per room per week — blocks can't cross the lunch break).",
+                    f"({per_room} blocks per room per week"
+                    + (" — blocks can't cross the lunch break)." if break_after else ")."),
                     f"Add at least {_plural(extra, kind + ' room')}, or reduce {kind} hours.",
                     room_type=kind, needed_hours=hours, available_hours=cap_h,
                     rooms=names[:30], extra_rooms_needed=extra))
@@ -137,7 +138,7 @@ def check_rooms(sessions: Sequence[Dict], rooms, num_days: int,
 
 # ------------------------------------------------------------ faculty checks
 def _day_options(free: Sequence[bool], segments, max_consec: Optional[int],
-                 block_len: int) -> Dict[int, int]:
+                 block_len: int, lunch_window: Sequence[int] = ()) -> Dict[int, int]:
     """For one day: {n_blocks -> max single periods} achievable.
 
     Enumerates occupancy patterns (≤ 2^periods, tiny) that respect
@@ -152,7 +153,13 @@ def _day_options(free: Sequence[bool], segments, max_consec: Optional[int],
             seg_of[p] = si
     best: Dict[int, int] = {}
     limit = max_consec if max_consec and max_consec > 0 else n
+    lunch_mask = 0
+    for p in lunch_window:
+        if 0 <= p < n:
+            lunch_mask |= 1 << p
     for mask in range(1 << n):
+        if lunch_mask and mask & lunch_mask == lunch_mask:
+            continue  # flexible lunch: one window period must stay free
         ok = True
         run = 0
         prev = None
@@ -187,7 +194,8 @@ def _day_options(free: Sequence[bool], segments, max_consec: Optional[int],
 
 def check_faculty(sessions: Sequence[Dict], faculty_unavailable: Dict,
                   faculty_names: Dict, days: Sequence[str], num_periods: int,
-                  break_after: Optional[int], max_consecutive: Optional[int]) -> List[Dict]:
+                  break_after: Optional[int], max_consecutive: Optional[int],
+                  lunch_window: Sequence[int] = ()) -> List[Dict]:
     failures: List[Dict] = []
     segments = teaching_segments(num_periods, break_after)
     by_fac: Dict = defaultdict(list)
@@ -209,7 +217,8 @@ def check_faculty(sessions: Sequence[Dict], faculty_unavailable: Dict,
         max_week_total = 0
         for d in days:
             free = [((d, p) not in unavail) for p in range(num_periods)]
-            opts = _day_options(free, segments, max_consecutive, max(block_len, 1))
+            opts = _day_options(free, segments, max_consecutive, max(block_len, 1),
+                                lunch_window)
             max_week_total += max(nb * max(block_len, 1) + sg for nb, sg in opts.items())
             ng: Dict[int, int] = {}
             for nb0, s0 in g.items():
@@ -220,16 +229,24 @@ def check_faculty(sessions: Sequence[Dict], faculty_unavailable: Dict,
                     if ng.get(k, -1) < s0 + s1:
                         ng[k] = s0 + s1
             g = ng or {0: 0}
-        limit_txt = (f"max {max_consecutive} periods in a row — the lunch break resets the count"
-                     if max_consecutive else "the configured periods")
+        rules_txt = [f"{len(days)} working days × {num_periods} periods"]
+        if lunch_window:
+            rules_txt.append("one free lunch period a day")
+        elif break_after:
+            rules_txt.append("fixed lunch break")
+        if max_consecutive:
+            rules_txt.append(f"max {max_consecutive} periods in a row")
+        limit_txt = ", ".join(rules_txt)
         if total > max_week_total:
             failures.append(_fail(
                 "FACULTY_OVERLOAD",
                 f"{name} is assigned {total} periods/week but can teach at most "
                 f"{max_week_total} ({limit_txt}"
                 f"{', excluding unavailable slots' if unavail else ''}).",
-                f"Move {total - max_week_total}+ periods to another teacher, or raise "
-                f"'max consecutive teaching' in Settings.",
+                (f"Move {total - max_week_total}+ periods to another teacher"
+                 + (", add a working day or more periods" if total > len(days) * num_periods - (len(days) if lunch_window else 0) else
+                    ", or relax 'max consecutive teaching' in Settings" if max_consecutive else
+                    ", or add a working day / more periods") + "."),
                 faculty_id=fid, faculty=name, assigned=total, max_possible=max_week_total))
             continue
         if block_len > 1 and (n_blocks not in g or g[n_blocks] < singles):
@@ -241,8 +258,9 @@ def check_faculty(sessions: Sequence[Dict], faculty_unavailable: Dict,
                 f"({n_blocks * block_len} hours) plus {singles} single periods, but "
                 f"({limit_txt}) they can fit at most {fit} such blocks a week"
                 f"{' alongside their other classes' if singles else ''}.",
-                f"Move {max(1, n_blocks - fit)}+ lab blocks to another teacher, or raise "
-                f"'max consecutive teaching' in Settings.",
+                f"Move {max(1, n_blocks - fit)}+ lab blocks to another teacher"
+                + (", or relax 'max consecutive teaching' in Settings." if max_consecutive
+                   else ", or add a working day / more periods."),
                 faculty_id=fid, faculty=name, lab_blocks=n_blocks, max_blocks=fit,
                 assigned=total))
     return failures
@@ -251,7 +269,7 @@ def check_faculty(sessions: Sequence[Dict], faculty_unavailable: Dict,
 # ------------------------------------------------------------ section checks
 def check_sections(sessions: Sequence[Dict], section_labels: Dict,
                    num_days: int, num_periods: int,
-                   break_after: Optional[int]) -> List[Dict]:
+                   break_after: Optional[int], lunch_window: Sequence[int] = ()) -> List[Dict]:
     failures: List[Dict] = []
     theory: Dict = defaultdict(int)
     labs: Dict = defaultdict(lambda: defaultdict(int))
@@ -261,7 +279,7 @@ def check_sections(sessions: Sequence[Dict], section_labels: Dict,
         elif s.get("parent_section_key"):
             labs[s["parent_section_key"]][s["group_key"]] += s["length"]
     hn1_cap = hn1_weekly_capacity(num_periods, break_after, num_days)
-    week = num_days * num_periods
+    week = num_days * (num_periods - (1 if lunch_window else 0))
     for key in set(theory) | set(labs):
         label = section_labels.get(key) or key
         t = theory.get(key, 0)
@@ -277,7 +295,8 @@ def check_sections(sessions: Sequence[Dict], section_labels: Dict,
             failures.append(_fail(
                 "SECTION_OVERLOAD",
                 f"Section '{label}' needs {t} theory + {lab_max} lab periods = "
-                f"{t + lab_max}/week, but a week only has {week} periods.",
+                f"{t + lab_max}/week, but a week only has {week} periods"
+                + (" (after one lunch period a day)." if lunch_window else "."),
                 "Reduce hours for this section or add working days/periods.",
                 section=label, needed=t + lab_max, available=week))
     return failures
@@ -285,14 +304,15 @@ def check_sections(sessions: Sequence[Dict], section_labels: Dict,
 
 def run_precheck(sessions, rooms, faculty_unavailable, faculty_names,
                  section_labels, days, num_periods, break_after,
-                 max_consecutive) -> List[Dict]:
+                 max_consecutive, lunch_window=()) -> List[Dict]:
     """All necessary-condition checks; [] means "worth running the solver"."""
     failures = []
     failures += check_rooms(sessions, rooms, len(days), num_periods, break_after)
     failures += check_faculty(sessions, faculty_unavailable, faculty_names,
-                              days, num_periods, break_after, max_consecutive)
+                              days, num_periods, break_after, max_consecutive,
+                              lunch_window)
     failures += check_sections(sessions, section_labels, len(days),
-                               num_periods, break_after)
+                               num_periods, break_after, lunch_window)
     return failures
 
 

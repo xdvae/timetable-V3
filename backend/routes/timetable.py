@@ -107,7 +107,7 @@ def api_free_faculty():
     payload = {"days": days, "periods": periods,
                "faculty": [{"id": f.id, "name": f.name} for f in faculty],
                "selected_day": selected_day, "busy": busy,
-               "break_after": cfg.break_after_periods,
+               "break_after": cfg.effective_break_after(),
                "has_schedule": has_schedule}
     if not has_schedule:
         payload["warning"] = ("No timetable has been generated yet — everyone will show "
@@ -124,7 +124,7 @@ _GENERATION_THREADS = ThreadPoolExecutor(max_workers=2)
 def _solver_time_limit():
     import os
     try:
-        return max(5, min(90, int(os.environ.get("SOLVER_TIME_LIMIT", "30"))))
+        return max(5, min(600, int(os.environ.get("SOLVER_TIME_LIMIT", "30"))))
     except ValueError:
         return 30
 
@@ -310,8 +310,9 @@ def api_schedule_run():
             {f.id: f.name for f in Faculty.query.all()},
             {f"section:{s.id}": s.name for s in Section.query.all()},
             days, len(periods),
-            cfg.break_after_periods if cfg.break_after_periods else None,
-            cfg.max_consecutive_teaching)
+            cfg.effective_break_after(),
+            cfg.max_consecutive_teaching,
+            lunch_window=cfg.lunch_window_list())
     except Exception:  # never let the pre-check itself block generation
         current_app.logger.exception("schedule precheck crashed")
         _pre_failures = []
@@ -338,13 +339,14 @@ def api_schedule_run():
         assignments=snap_assignments, rooms=snap_rooms,
         faculty_unavailable=faculty_unavail, days=days,
         num_periods=len(periods),
-        break_after=cfg.break_after_periods if cfg.break_after_periods else None,
+        break_after=cfg.effective_break_after(),
         max_consecutive=cfg.max_consecutive_teaching,
         time_limit_seconds=_solver_time_limit(),
         locked_placements=locked_placements,
         specialization_data=specialization_data,
         preferred_theory_rooms=preferred_theory_rooms,
         faculty_preferences=faculty_pref_rows,
+        lunch_window=cfg.lunch_window_list(),
     )
     import os as _os
     import sys as _sys
@@ -597,7 +599,7 @@ def api_schedule_classes():
     return jsonify({"classes": [_scheduled_class_json(sc) for sc in classes],
                     "days": cfg.day_list() if cfg else [],
                     "periods": cfg.period_list() if cfg else [],
-                    "break_after": cfg.break_after_periods if cfg else None,
+                    "break_after": cfg.effective_break_after() if cfg else None,
                     "has_schedule": len(classes) > 0})
 
 

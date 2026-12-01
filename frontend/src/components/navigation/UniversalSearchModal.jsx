@@ -134,7 +134,7 @@ export function UniversalSearchModal({ open, onOpenChange }) {
           id: `faculty-${f.id}`,
           category: "faculty",
           title: f.name,
-          subtitle: `${f.department || "No department"} • ${f.faculty_type || "regular"} • ${f.weekly_load ?? 0}/${f.weekly_max_hours ?? 24} hrs/wk`,
+          subtitle: `${f.department || "No department"} • ${f.faculty_type || "regular"} • ${f.weekly_load ?? 0} hrs/wk`,
           to: `/timetable/faculty/${f.id}`,
           actionHint: "View Timetable",
         });

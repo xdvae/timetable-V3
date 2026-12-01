@@ -484,9 +484,30 @@ def api_assignment_create():
         message += (f" ⚠ This exceeds their configured max of "
                     f"{fac.weekly_max_hours} hrs/week.")
         category = "warning"
+    notice = _duplicate_teacher_notice(a)
+    if notice:
+        message += " " + notice
     return jsonify({"ok": True, "message": message, "category": category,
+                    "notice": notice,
                     "assignment": {"id": a.id, "group": a.group_label()},
                     "faculty_load": {"before": prior_total, "after": new_total}}), 201
+
+
+def _duplicate_teacher_notice(assignment):
+    """v8 notice: the subject is already taught by a different teacher
+    elsewhere (informational only — e.g. section A and B with different
+    teachers is often intended)."""
+    others = (db.session.query(Faculty.name)
+              .join(TeachingAssignment, TeachingAssignment.faculty_id == Faculty.id)
+              .filter(TeachingAssignment.subject_id == assignment.subject_id,
+                      TeachingAssignment.faculty_id != assignment.faculty_id)
+              .distinct().order_by(Faculty.name).all())
+    names = [n for (n,) in others]
+    if not names:
+        return None
+    subj = assignment.subject.name if assignment.subject else "This subject"
+    shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    return f"ℹ {subj} is also taught by {shown}. That's fine if intended (e.g. different sections)."
 
 
 @academic_bp.route("/assignments/<int:aid>/delete", methods=["POST"])

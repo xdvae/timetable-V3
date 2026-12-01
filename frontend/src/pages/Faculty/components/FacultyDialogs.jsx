@@ -29,7 +29,6 @@ export function AddFacultyDialog({ open, onOpenChange, onCreated }) {
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("");
   const [facultyType, setFacultyType] = useState("regular");
-  const [weeklyMaxHours, setWeeklyMaxHours] = useState("24");
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -37,7 +36,6 @@ export function AddFacultyDialog({ open, onOpenChange, onCreated }) {
       name,
       department,
       faculty_type: facultyType,
-      weekly_max_hours: weeklyMaxHours,
     });
     if (result.ok) {
       toast.success(result.data.message || "Faculty added.");
@@ -96,19 +94,6 @@ export function AddFacultyDialog({ open, onOpenChange, onCreated }) {
               </SelectContent>
             </Select>
             <FieldError id="faculty-type-error" message={fieldErrors.faculty_type} />
-          </div>
-          <div>
-            <Label htmlFor="faculty-max-hours">Weekly max hours</Label>
-            <Input
-              id="faculty-max-hours"
-              className="mt-1.5"
-              type="number"
-              value={weeklyMaxHours}
-              onChange={(e) => setWeeklyMaxHours(e.target.value)}
-              disabled={isSubmitting}
-              aria-describedby={fieldErrors.weekly_max_hours ? "faculty-max-hours-error" : undefined}
-            />
-            <FieldError id="faculty-max-hours-error" message={fieldErrors.weekly_max_hours} />
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>

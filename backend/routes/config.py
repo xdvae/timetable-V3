@@ -79,6 +79,65 @@ def api_rooms():
     return jsonify({"rooms": [_room_json(r) for r in rooms]})
 
 
+_DAY_ORDER = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+_DAY_ALIASES = {d.lower(): d for d in _DAY_ORDER}
+_DAY_ALIASES.update({"monday": "Mon", "tuesday": "Tue", "wednesday": "Wed",
+                     "thursday": "Thu", "friday": "Fri", "saturday": "Sat",
+                     "sunday": "Sun", "tues": "Tue", "thur": "Thu", "thurs": "Thu"})
+
+
+def _clean_working_days(raw):
+    """Accept a list or comma string; return canonical 'Mon,Tue,...' in week order."""
+    items = raw if isinstance(raw, list) else str(raw or "").split(",")
+    days = set()
+    for item in items:
+        key = str(item).strip().lower()
+        if not key:
+            continue
+        if key not in _DAY_ALIASES:
+            raise ApiError(f"Unknown day '{item}'.", 422, {"working_days": f"Unknown day '{item}'."})
+        days.add(_DAY_ALIASES[key])
+    if not days:
+        raise ApiError("Select at least one working day.", 422,
+                       {"working_days": "Select at least one working day."})
+    return ",".join(d for d in _DAY_ORDER if d in days)
+
+
+def _clean_periods(raw):
+    """Accept [{start,end}], ["09:00-10:00"], or a 'a|b' string; validate times."""
+    import re
+    if isinstance(raw, list):
+        items = [f"{p.get('start', '')}-{p.get('end', '')}" if isinstance(p, dict) else str(p)
+                 for p in raw]
+    else:
+        items = [p for p in str(raw or "").split("|")]
+    items = [i.strip() for i in items if i and i.strip()]
+    if not items:
+        raise ApiError("Add at least one period.", 422, {"periods": "Add at least one period."})
+    if len(items) > 16:
+        raise ApiError("At most 16 periods per day.", 422, {"periods": "At most 16 periods per day."})
+    out, prev_end = [], None
+    for idx, item in enumerate(items, start=1):
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", item)
+        if not m:
+            raise ApiError(f"Period {idx} needs a start and end time.", 422,
+                           {"periods": f"Period {idx}: use HH:MM start and end times."})
+        h1, m1, h2, m2 = (int(g) for g in m.groups())
+        if not (h1 < 24 and h2 < 24 and m1 < 60 and m2 < 60):
+            raise ApiError(f"Period {idx} has an invalid time.", 422,
+                           {"periods": f"Period {idx} has an invalid time."})
+        start, end = h1 * 60 + m1, h2 * 60 + m2
+        if end <= start:
+            raise ApiError(f"Period {idx} must end after it starts.", 422,
+                           {"periods": f"Period {idx} must end after it starts."})
+        if prev_end is not None and start < prev_end:
+            raise ApiError(f"Period {idx} overlaps the previous one.", 422,
+                           {"periods": f"Period {idx} overlaps period {idx - 1}."})
+        prev_end = end
+        out.append(f"{h1:02d}:{m1:02d}-{h2:02d}:{m2:02d}")
+    return "|".join(out)
+
+
 @config_bp.route("/config", methods=["POST"])
 @require_role("admin")
 def api_config_save():
@@ -88,10 +147,46 @@ def api_config_save():
     cfg.session_name = _require_str(data, "session_name")
     cfg.max_section_size = _required_int(data, "max_section_size")
     cfg.max_lab_group_size = _required_int(data, "max_lab_group_size")
-    cfg.working_days = _require_str(data, "working_days")
-    cfg.periods = _require_str(data, "periods")
-    cfg.break_after_periods = _optional_int(data, "break_after_periods", default=0)
-    cfg.max_consecutive_teaching = _required_int(data, "max_consecutive_teaching")
+    cfg.working_days = _clean_working_days(data.get("working_days"))
+    cfg.periods = _clean_periods(data.get("periods"))
+    n_periods = len(cfg.period_list())
+    if data.get("lunch_mode"):
+        mode = str(data.get("lunch_mode")).strip().lower()
+    else:  # legacy clients: a break position means a fixed break, blank = none
+        mode = "fixed" if _optional_int(data, "break_after_periods", default=0) else "none"
+    if mode not in ("flexible", "fixed", "none"):
+        raise ApiError("Lunch mode must be flexible, fixed or none.", 422,
+                       {"lunch_mode": "Choose flexible, fixed or none."})
+    cfg.lunch_mode = mode
+    if mode == "fixed":
+        after = _optional_int(data, "break_after_periods", default=0)
+        if not after or not (0 < after < n_periods):
+            raise ApiError("Choose where the fixed lunch break goes.", 422,
+                           {"break_after_periods": f"Pick a position between period 1 and {n_periods}."})
+        cfg.break_after_periods = after
+    else:
+        cfg.break_after_periods = 0
+    window = data.get("lunch_window")
+    if isinstance(window, str):
+        window = [w for w in window.split(",") if w.strip()]
+    try:
+        window = sorted({int(w) for w in (window or [])})
+    except (TypeError, ValueError):
+        raise ApiError("Lunch window must be a list of period numbers.", 422,
+                       {"lunch_window": "Invalid lunch window."})
+    window = [w for w in window if 0 <= w < n_periods]
+    if mode == "flexible" and not window:
+        raise ApiError("Pick at least one period that can be lunch.", 422,
+                       {"lunch_window": "Select at least one lunch period."})
+    cfg.lunch_window = ",".join(str(w) for w in window)
+    mc = data.get("max_consecutive_teaching")
+    if mc in (None, "", 0, "0", False):
+        cfg.max_consecutive_teaching = None  # no limit
+    else:
+        cfg.max_consecutive_teaching = _required_int(data, "max_consecutive_teaching")
+        if cfg.max_consecutive_teaching < 1:
+            raise ApiError("Max consecutive teaching must be at least 1.", 422,
+                           {"max_consecutive_teaching": "Must be 1 or more (or no limit)."})
     db.session.commit()
     return jsonify({"ok": True, "message": "Configuration saved.",
                     "config": _config_json(cfg)})

@@ -184,6 +184,9 @@ def _config_json(cfg):
             "working_days": cfg.working_days, "periods": cfg.periods,
             "break_after_periods": cfg.break_after_periods,
             "max_consecutive_teaching": cfg.max_consecutive_teaching,
+            "lunch_mode": cfg.resolved_lunch_mode(),
+            "lunch_window": [int(t) for t in (cfg.lunch_window or "").split(",")
+                             if t.strip().isdigit()],
             "days": cfg.day_list(), "periods_list": cfg.period_list()}
 
 

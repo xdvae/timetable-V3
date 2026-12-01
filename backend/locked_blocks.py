@@ -111,7 +111,7 @@ def describe_assignment(a, section=None, lab_group=None):
 def _snapshot_from_orm(days, num_periods, break_after, max_consecutive,
                        rooms, faculty_rows, sections, lab_groups,
                        assignments, scheduled_classes,
-                       specializations=None, memberships=None):
+                       specializations=None, memberships=None, lunch_window=None):
     """Build a schedule_validator snapshot from ORM rows.
 
     TeachingAssignment ORM rows lack the resolved ``*_name/``*_size``
@@ -157,6 +157,7 @@ def _snapshot_from_orm(days, num_periods, break_after, max_consecutive,
     return sv.build_snapshot(days, num_periods, break_after, max_consecutive,
                              rooms, faculty_rows, lab_groups, sections,
                              wrapped, scheduled_classes,
+                             lunch_window=lunch_window,
                              specializations=specializations,
                              memberships=memberships)
 
@@ -452,7 +453,7 @@ def create_locked_block(db, *, assignment_id, day, start_period, length,
     days = cfg.day_list()
     periods = cfg.period_list()
     num_periods = len(periods)
-    break_after = cfg.break_after_periods if cfg.break_after_periods else None
+    break_after = cfg.effective_break_after()
 
     from backend.models import LabGroup, Section
     section = Section.query.get(want_section) if want_section else None
@@ -502,7 +503,8 @@ def create_locked_block(db, *, assignment_id, day, start_period, length,
                               cfg.max_consecutive_teaching,
                               rooms, faculty_rows, sections, lab_groups,
                               assignments, scheduled,
-                              specializations=_specs, memberships=_mems)
+                              specializations=_specs, memberships=_mems,
+                              lunch_window=cfg.lunch_window_list())
     # Demand already consumed by existing locked blocks for this assignment.
     from backend.models import LockedBlock as LB
     existing_locked = sum(

@@ -170,6 +170,20 @@ export function AuthProvider({ children }) {
 /**
  * Route guard: unauthenticated visitors are redirected to /login.
  */
+function SlowServerHint() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(id);
+  }, []);
+  if (!slow) return null;
+  return (
+    <p className="mt-2 max-w-xs text-center text-xs text-slate-400">
+      Waking up the server — this can take up to a minute after it's been idle.
+    </p>
+  );
+}
+
 export function RequireAuth({ children }) {
   const { status } = useAuth();
 
@@ -184,6 +198,7 @@ export function RequireAuth({ children }) {
         <p className="mt-3 text-xs font-medium tracking-wide text-slate-500">
           Checking session…
         </p>
+        <SlowServerHint />
       </div>
     );
   }

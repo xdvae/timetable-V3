@@ -33,7 +33,8 @@ from backend.solver.soft_objectives import build_objective
 def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                   break_after, max_consecutive, time_limit_seconds=30,
                   locked_placements=None, specialization_data=None,
-                  preferred_theory_rooms=None, faculty_preferences=None):
+                  preferred_theory_rooms=None, faculty_preferences=None,
+                  lunch_window=None):
     """Solve with identical rooms pooled, then assign concrete rooms.
 
     Rooms that are interchangeable for every rule (same type, capacity and
@@ -50,7 +51,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
             assignments, rooms, faculty_unavailable, days, num_periods,
             break_after, max_consecutive, time_limit_seconds,
             locked_placements, specialization_data, preferred_theory_rooms,
-            faculty_preferences)
+            faculty_preferences, lunch_window=lunch_window)
     pinned = {p.get("room_id") for p in (locked_placements or [])}
     pinned |= {rid for rid in (preferred_theory_rooms or {}).values() if rid is not None}
     pools = {}
@@ -71,7 +72,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
         assignments, reps, faculty_unavailable, days, num_periods,
         break_after, max_consecutive, time_limit_seconds,
         locked_placements, specialization_data, preferred_theory_rooms,
-        faculty_preferences, room_capacity=capacity)
+        faculty_preferences, room_capacity=capacity, lunch_window=lunch_window)
     if status not in ("OPTIMAL", "FEASIBLE") or not placements:
         return status, placements, message
     # Interval partitioning per (pool, day): earliest start first, first
@@ -96,7 +97,8 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                     assignments, rooms, faculty_unavailable, days, num_periods,
                     break_after, max_consecutive, time_limit_seconds,
                     locked_placements, specialization_data,
-                    preferred_theory_rooms, faculty_preferences)
+                    preferred_theory_rooms, faculty_preferences,
+                    lunch_window=lunch_window)
     return status, placements, message
 
 
@@ -104,7 +106,7 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                         break_after, max_consecutive, time_limit_seconds=30,
                         locked_placements=None, specialization_data=None,
                         preferred_theory_rooms=None, faculty_preferences=None,
-                        room_capacity=None):
+                        room_capacity=None, lunch_window=None):
     """
     faculty_unavailable: dict faculty_id -> set of "day:period" strings
     locked_placements: optional list of fixed dicts, each with
@@ -465,6 +467,7 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         locked_group, locked_theory, locked_ids,
         cohort_order, spec_section_union,
         _locked_infeasible, room_capacity=room_capacity,
+        lunch_window=lunch_window,
     )
     if err is not None:
         return err

@@ -162,7 +162,7 @@ export function FacultyPage() {
                     <FacultyTypeBadge facultyType={member.faculty_type} />
                   </TableCell>
                   <TableCell>
-                    <WeeklyLoad load={member.weekly_load ?? 0} max={member.weekly_max_hours} />
+                    <WeeklyLoad load={member.weekly_load ?? 0} max={null} />
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex justify-end gap-2">

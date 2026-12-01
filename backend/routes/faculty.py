@@ -73,7 +73,7 @@ def api_faculty_create():
     f = Faculty(name=_require_str(data, "name"),
                 department=data.get("department", ""),
                 faculty_type=data.get("faculty_type", "") or "regular",
-                weekly_max_hours=_optional_int(data, "weekly_max_hours", default=24))
+                weekly_max_hours=_optional_int(data, "weekly_max_hours", default=None))
     db.session.add(f)
     db.session.commit()
     return jsonify({"ok": True, "message": f"Faculty '{f.name}' added.",

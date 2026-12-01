@@ -117,3 +117,63 @@ class TestRoomNames(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFlexibleLunch(unittest.TestCase):
+    def _assignments(self, n_sections=2, ppw=20):
+        out = []
+        for sid in range(1, n_sections + 1):
+            out.append(NS(
+                id=sid, faculty_id=sid, subject_id=sid, session_type="theory",
+                section_id=sid, lab_group_id=None, periods_per_week=ppw,
+                block_length=1, specialization_id=None, lab_group=None,
+                group_size=lambda: 50, group_label=lambda sid=sid: f"S{sid}",
+                group_key=lambda sid=sid: f"section:{sid}"))
+        return out
+
+    def test_every_teacher_and_section_gets_a_lunch_period(self):
+        window = [2, 3, 4]
+        status, placements, _ = run_scheduler(
+            self._assignments(), [_room(1), _room(2)], {}, DAYS[:5], 7,
+            None, None, time_limit_seconds=20, lunch_window=window)
+        self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
+        busy = {}
+        for p in placements:
+            for q in range(p["start_period"], p["start_period"] + p["length"]):
+                busy.setdefault((p["assignment_id"], p["day"]), set()).add(q)
+        for periods in busy.values():
+            self.assertFalse(set(window) <= periods, "no free lunch period")
+
+    def test_lunch_makes_full_week_impossible_and_precheck_says_so(self):
+        # a teacher with 35 periods in a 5x7 week: fits only without lunch
+        sessions = [_sess(1, f"labgroup:{i}", 1, "practical", 20, "section:1")
+                    for i in range(35)]
+        f = pc.check_faculty(sessions, {}, {1: "T"}, DAYS[:5], 7, None, None,
+                             lunch_window=[2, 3, 4])
+        self.assertEqual([x["code"] for x in f], ["FACULTY_OVERLOAD"])
+        self.assertIn("lunch", f[0]["message"])
+        self.assertEqual(pc.check_faculty(sessions, {}, {}, DAYS[:5], 7, None, None), [])
+        # a section whose labs fill every period loses its lunch too
+        labs = [_sess(1, "labgroup:1", 1, "practical", 20, "section:1")
+                for _ in range(35)]
+        f = pc.check_sections(labs, {"section:1": "S1"}, 5, 7, None,
+                              lunch_window=[2, 3, 4])
+        self.assertEqual([x["code"] for x in f], ["SECTION_OVERLOAD"])
+
+    def test_validator_blocks_move_that_removes_last_lunch_period(self):
+        from backend import schedule_validator as sv
+        snap = sv.ScheduleSnapshot(days=["Mon"], num_periods=7,
+                                   lunch_window=[2, 3])
+        snap.rooms[1] = {"name": "R1", "room_type": "theory", "capacity": 60,
+                         "equipment_count": None}
+        snap.faculty_occ[(5, "Mon", 2)] = 1
+        res = sv.validate_candidate(snap, session_type="theory",
+                                    group_key="section:9", group_label="S9",
+                                    group_size=30, faculty_id=5, day="Mon",
+                                    start_period=3, length=1, room_id=1)
+        self.assertIn("LUNCH_BREAK", {r.code for r in res})
+        ok = sv.validate_candidate(snap, session_type="theory",
+                                   group_key="section:9", group_label="S9",
+                                   group_size=30, faculty_id=5, day="Mon",
+                                   start_period=5, length=1, room_id=1)
+        self.assertEqual(ok, [])

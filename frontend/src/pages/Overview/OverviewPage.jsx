@@ -82,7 +82,7 @@ function FacultyCard({ member }) {
       accent="sage"
       title={member.name}
       description={member.faculty_type || "regular"}
-      actions={<LoadBadge load={member.weekly_load ?? 0} max={member.weekly_max_hours} />}
+      actions={<LoadBadge load={member.weekly_load ?? 0} max={null} />}
     >
       {assignments.length === 0 ? (
         <p className="text-sm text-muted-foreground">No assignments yet.</p>

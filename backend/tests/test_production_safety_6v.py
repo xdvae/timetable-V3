@@ -176,7 +176,7 @@ class TestHybridMigrationRepair6V(unittest.TestCase):
             self.assertEqual(mpr.cmd_upgrade(con), 0)
             _assert_no_data_loss(self, before, _full_dump(con))
             applied = mpr.applied_revisions(con)
-            self.assertEqual(len(applied), 6)
+            self.assertEqual(len(applied), 7)
         finally:
             con.close()
 

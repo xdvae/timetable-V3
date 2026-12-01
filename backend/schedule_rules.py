@@ -601,3 +601,26 @@ def check_specialization_overlap(section_name: str = "?",
          "section_id": section_id, "section": section_name,
          "day": day, "period": period},
     )
+
+
+# ----------------- Flexible lunch break
+def check_lunch_free(occupied_periods: Iterable[int], lunch_window: Iterable[int],
+                     who: str = "?", day: str = "?", details: Optional[Dict] = None) -> RuleResult:
+    """LUNCH_BREAK: at least one period of the lunch window must stay free
+    for a teacher / section on every day (flexible lunch). An empty window
+    disables the rule."""
+    window = sorted(set(lunch_window or []))
+    if not window:
+        return _pass()
+    occ = set(occupied_periods)
+    if all(p in occ for p in window):
+        d = {"day": day, "lunch_window": window, "who": who}
+        if details:
+            d.update(details)
+        return _fail(
+            "LUNCH_BREAK",
+            f"{who} would have no lunch break on {day} (every lunch-window "
+            f"period would be taken).",
+            d,
+        )
+    return _pass()

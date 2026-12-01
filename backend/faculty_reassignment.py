@@ -119,7 +119,7 @@ def _load_snapshot(db):
     days = cfg.day_list()
     periods = cfg.period_list()
     num_periods = len(periods)
-    break_after = cfg.break_after_periods if cfg.break_after_periods else None
+    break_after = cfg.effective_break_after()
 
     rooms = Room.query.all()
     faculty_rows = Faculty.query.all()
@@ -170,7 +170,8 @@ def _load_snapshot(db):
                              rooms, faculty_rows, lab_groups, sections,
                              wrapped, scheduled,
                              specializations=specializations,
-                             memberships=memberships)
+                             memberships=memberships,
+                             lunch_window=cfg.lunch_window_list())
     return snap, cfg
 
 

@@ -12,7 +12,8 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                            rooms, locked_placements, locked_room, locked_fac,
                            locked_grp, locked_theory, locked_ids,
                            cohort_order, spec_section_union,
-                           _locked_infeasible, room_capacity=None):
+                           _locked_infeasible, room_capacity=None,
+                           lunch_window=None):
     for s_idx, sess in enumerate(sessions):
         opts = session_options[s_idx]
         if not opts:
@@ -180,6 +181,75 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                             lab_vars = group_occ.get((lab_key, d, p), [])
                             if lab_vars:
                                 model.Add(sum(lab_vars) + sum(cohort_vars) <= 1)
+
+    # ---- Flexible lunch: one free lunch-window period per teacher and
+    # per section, every day. The period is chosen by the solver, so each
+    # group's lunch lands wherever it fits best ("whenever they're free").
+    window = sorted({p for p in (lunch_window or []) if 0 <= p < num_periods})
+    if window:
+        need_free = len(window) - 1
+        # Teachers: faculty occupancy is already <= 1 per period (H6).
+        for fid in {sess["faculty_id"] for sess in sessions}:
+            for d in days:
+                terms = []
+                const = 0
+                for p in window:
+                    terms.extend(fac_occ.get((fid, d, p), []))
+                    if (fid, d, p) in locked_fac:
+                        const += 1
+                if const > need_free:
+                    return _locked_infeasible(
+                        f"locked blocks leave faculty {fid} no lunch period on {d}.")
+                if terms and len(terms) + const > need_free:
+                    model.Add(sum(terms) + const <= need_free)
+        # Sections: busy if the section, any of its lab groups, or a
+        # specialization it takes is in class (lab groups may run in
+        # parallel, so use one busy indicator per period).
+        children = {}
+        for child_key, parent_key in parent_of.items():
+            children.setdefault(parent_key, []).append(child_key)
+        spec_vars_by_sec = {}
+        for s_idx, sess in enumerate(sessions):
+            for sec_id in (sess.get("section_ids") or []):
+                for (d, st, r) in session_options[s_idx]:
+                    for p in range(st, st + sess["length"]):
+                        if p in window:
+                            spec_vars_by_sec.setdefault(
+                                (f"section:{sec_id}", d, p), []).append(x[(s_idx, d, st, r)])
+        section_keys = {sess["group_key"] for sess in sessions
+                        if sess["group_key"].startswith("section:")}
+        section_keys |= {sess["parent_section_key"] for sess in sessions
+                         if sess.get("parent_section_key")}
+        section_keys |= {k[0] for k in spec_vars_by_sec}
+        for sec_key in section_keys:
+            for d in days:
+                busy_terms = []
+                const = 0
+                for p in window:
+                    vars_p = list(group_occ.get((sec_key, d, p), []))
+                    for ck in children.get(sec_key, []):
+                        vars_p.extend(group_occ.get((ck, d, p), []))
+                    vars_p.extend(spec_vars_by_sec.get((sec_key, d, p), []))
+                    locked_here = ((sec_key, d, p) in locked_grp
+                                   or any((ck, d, p) in locked_grp
+                                          for ck in children.get(sec_key, [])))
+                    if locked_here:
+                        const += 1
+                        continue
+                    if not vars_p:
+                        continue
+                    if len(vars_p) == 1:
+                        busy_terms.append(vars_p[0])
+                    else:
+                        b = model.NewBoolVar(f"busy_{sec_key}_{d}_{p}")
+                        for v in vars_p:
+                            model.AddImplication(v, b)
+                        busy_terms.append(b)
+                if const > need_free:
+                    return _locked_infeasible(
+                        f"locked blocks leave {sec_key} no lunch period on {d}.")
+                if busy_terms and len(busy_terms) + const > need_free:
+                    model.Add(sum(busy_terms) + const <= need_free)
 
     # ---- Faculty consecutive-teaching / break constraint ----
     # H12 (logical counterpart: schedule_rules.check_faculty_consecutive; the

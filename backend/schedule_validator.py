@@ -35,6 +35,9 @@ class ScheduleSnapshot:
     num_periods: int = 0
     break_after: Optional[int] = None
     max_consecutive: Optional[int] = None
+    # Flexible lunch: period indices of which at least one must stay free
+    # for every teacher and every section each day ([] = rule off).
+    lunch_window: List[int] = field(default_factory=list)
     # room_id -> {name, room_type, capacity, equipment_count}
     rooms: Dict[int, dict] = field(default_factory=dict)
     # faculty_id -> set("day:period")
@@ -131,7 +134,8 @@ def _rebuild_spec_occupancy(snap: ScheduleSnapshot) -> None:
 def build_snapshot(days: List[str], num_periods: int, break_after: Optional[int],
                    max_consecutive: Optional[int], rooms, faculty, lab_groups,
                    sections, assignments, scheduled_classes,
-                   specializations=None, memberships=None) -> ScheduleSnapshot:
+                   specializations=None, memberships=None,
+                   lunch_window=None) -> ScheduleSnapshot:
     """Assemble a snapshot from loaded rows (ORM objects or SimpleNamespace).
 
     Expected attributes — rooms: id/name/room_type/capacity/equipment_count;
@@ -147,7 +151,8 @@ def build_snapshot(days: List[str], num_periods: int, break_after: Optional[int]
     group). Existing callers omitting them get identical behavior.
     """
     snap = ScheduleSnapshot(days=list(days), num_periods=num_periods,
-                            break_after=break_after, max_consecutive=max_consecutive)
+                            break_after=break_after, max_consecutive=max_consecutive,
+                            lunch_window=sorted(set(lunch_window or [])))
     for r in rooms:
         snap.rooms[r.id] = {"name": getattr(r, "name", "?"),
                             "room_type": r.room_type, "capacity": r.capacity,
@@ -510,7 +515,55 @@ def validate_candidate(snap: ScheduleSnapshot, *, session_type: str, group_key: 
                 extra_details={"room_id": room_id, "faculty_id": faculty_id,
                                "group": group_key}):
             failures.append(res)
+    failures.extend(_lunch_failures(snap, group_key=group_key,
+                                    parent_section_key=parent_section_key,
+                                    faculty_id=faculty_id, faculty_name=faculty_name,
+                                    group_label=group_label, day=day,
+                                    start_period=start_period, length=length))
     return failures
+
+
+def _section_busy_periods(snap: ScheduleSnapshot, section_key: str, day: str) -> Set[int]:
+    """Periods a whole section's students are busy: its own classes, any of
+    its lab groups' practicals, and specialization slots."""
+    busy = {p for (k, d, p), n in snap.group_occ.items()
+            if n > 0 and d == day and k in (section_key, f"__parent__:{section_key}")}
+    try:
+        sid = int(section_key.split(":", 1)[1])
+    except (ValueError, IndexError):
+        sid = None
+    if sid is not None:
+        busy.update(p for (s_id, d, p), n in snap.spec_section_occ.items()
+                    if n > 0 and s_id == sid and d == day)
+    return busy
+
+
+def _lunch_failures(snap: ScheduleSnapshot, *, group_key: str,
+                    parent_section_key: Optional[str], faculty_id, faculty_name: str,
+                    group_label: str, day: str, start_period: int,
+                    length: int) -> List[rules.RuleResult]:
+    """Flexible lunch: the move must leave one lunch-window period free for
+    the teacher and for the section whose students attend."""
+    if not snap.lunch_window:
+        return []
+    out: List[rules.RuleResult] = []
+    span = set(rules.covers(start_period, length))
+    fac_busy = {p for (fid, d, p), n in snap.faculty_occ.items()
+                if n > 0 and fid == faculty_id and d == day} | span
+    res = rules.check_lunch_free(fac_busy, snap.lunch_window,
+                                 who=f"Faculty {faculty_name if faculty_name != '?' else faculty_id}",
+                                 day=day, details={"faculty_id": faculty_id})
+    if not res.ok:
+        out.append(res)
+    section_key = parent_section_key or (group_key if group_key.startswith("section:") else None)
+    if section_key:
+        sec_busy = _section_busy_periods(snap, section_key, day) | span
+        res = rules.check_lunch_free(sec_busy, snap.lunch_window,
+                                     who=f"Section {group_label if section_key == group_key else section_key}",
+                                     day=day, details={"group": section_key})
+        if not res.ok:
+            out.append(res)
+    return out
 
 
 def validate_specialization_candidate(

@@ -18,14 +18,50 @@ class Config(db.Model):
     working_days = db.Column(db.String(120), default="Mon,Tue,Wed,Thu,Fri,Sat")
     # periods stored as JSON-ish string: "09:00-10:00|10:00-11:00|..."
     periods = db.Column(db.Text, default="09:00-10:00|10:00-11:00|11:00-12:00|12:00-13:00|13:00-14:00|14:00-15:00|15:00-16:00")
-    break_after_periods = db.Column(db.Integer, default=3)  # lunch break inserted after this many periods (index, 0-based count)
-    max_consecutive_teaching = db.Column(db.Integer, default=3)  # faculty needs break after this many back-to-back periods
+    # Fixed lunch: break inserted after this many periods (only used when
+    # lunch_mode == "fixed"; 0/None otherwise so no block-geometry rule applies).
+    break_after_periods = db.Column(db.Integer, default=0)
+    # Max back-to-back periods a teacher may teach; NULL/0 = no limit.
+    max_consecutive_teaching = db.Column(db.Integer, nullable=True, default=None)
+    # Lunch handling:
+    #   "flexible" (default) — every section and every teacher gets at least
+    #                          one free period inside `lunch_window` each day,
+    #                          whichever period suits the timetable best.
+    #   "fixed"              — everyone breaks after `break_after_periods`.
+    #   "none"               — no lunch rule.
+    #   NULL (legacy rows)   — fixed if break_after_periods > 0, else none.
+    lunch_mode = db.Column(db.String(20), nullable=True, default=None)
+    # Comma-separated period indices that may serve as lunch ("2,3,4").
+    lunch_window = db.Column(db.Text, nullable=True, default="2,3,4")
 
     def day_list(self):
         return [d.strip() for d in self.working_days.split(",") if d.strip()]
 
     def period_list(self):
         return [p.strip() for p in self.periods.split("|") if p.strip()]
+
+    def resolved_lunch_mode(self):
+        if self.lunch_mode in ("flexible", "fixed", "none"):
+            return self.lunch_mode
+        return "fixed" if self.break_after_periods else "none"
+
+    def lunch_window_list(self):
+        """Period indices of the flexible lunch window ([] unless flexible)."""
+        if self.resolved_lunch_mode() != "flexible":
+            return []
+        n = len(self.period_list())
+        out = []
+        for tok in (self.lunch_window or "").split(","):
+            tok = tok.strip()
+            if tok.isdigit() and int(tok) < n and int(tok) not in out:
+                out.append(int(tok))
+        return sorted(out)
+
+    def effective_break_after(self):
+        """Fixed lunch position, or None when lunch is flexible/off."""
+        if self.resolved_lunch_mode() != "fixed":
+            return None
+        return self.break_after_periods or None
 
 
 class Room(db.Model):
@@ -41,7 +77,9 @@ class Faculty(db.Model):
     name = db.Column(db.String(120), nullable=False)
     department = db.Column(db.String(120))
     faculty_type = db.Column(db.String(20), default="regular")  # regular / inter-department / visiting
-    weekly_max_hours = db.Column(db.Integer, default=24)
+    # Optional informational cap (no longer shown or enforced; kept for data
+    # compatibility). NULL = no cap.
+    weekly_max_hours = db.Column(db.Integer, nullable=True, default=None)
     # Availability: if empty, faculty considered available all working periods.
     # Stored as comma list of "day:period_index" e.g. "Mon:0,Mon:1,Tue:2"
     unavailable_slots = db.Column(db.Text, default="")
@@ -440,5 +478,9 @@ def init_db(app):
     with app.app_context():
         db.create_all()
         if Config.query.count() == 0:
-            db.session.add(Config())
+            # New installs: flexible lunch (anywhere 11:00-14:00), no cap on
+            # back-to-back teaching.
+            db.session.add(Config(lunch_mode="flexible", lunch_window="2,3,4",
+                                  break_after_periods=0,
+                                  max_consecutive_teaching=None))
             db.session.commit()

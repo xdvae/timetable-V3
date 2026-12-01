@@ -121,7 +121,7 @@ export function AddAssignmentDialog({ open, onOpenChange, onCreated, options }) 
                 {faculty.map((member) => (
                   <SelectItem key={member.id} value={String(member.id)}>
                     {member.name} — {member.weekly_load ?? 0} hrs/wk currently
-                    {member.weekly_max_hours ? ` (max ${member.weekly_max_hours})` : ""}
+                    
                   </SelectItem>
                 ))}
               </SelectContent>
