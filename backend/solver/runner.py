@@ -484,6 +484,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         num_periods, preferred_theory_rooms, faculty_preferences,
         unplaced_ok=([i for i in range(len(sessions)) if not is_spec_idx[i]]
                      if allow_unplaced else None),
+        room_capacity=room_capacity,
+        pack_rooms=os.environ.get("SOLVER_PACK_ROOMS", "1") != "0",
     )
 
     # Warm start: a fast greedy timetable as a solution hint, so CP-SAT

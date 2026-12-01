@@ -205,3 +205,22 @@ class TestBestEffort(unittest.TestCase):
             time_limit_seconds=10, allow_unplaced=True)
         self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
         self.assertEqual(len(placements), 4)
+
+
+class TestRoomPacking(unittest.TestCase):
+    def test_classes_fill_one_room_instead_of_spreading(self):
+        assignments = []
+        for sid in (1, 2, 3):
+            assignments.append(NS(
+                id=sid, faculty_id=sid, subject_id=sid, session_type="theory",
+                section_id=sid, lab_group_id=None, periods_per_week=4,
+                block_length=1, specialization_id=None, lab_group=None,
+                group_size=lambda: 40, group_label=lambda sid=sid: f"S{sid}",
+                group_key=lambda sid=sid: f"section:{sid}"))
+        # three different rooms (no pooling) — 12 periods fit in one room
+        rooms = [_room(1, cap=60), _room(2, cap=70), _room(3, cap=80)]
+        status, placements, _ = run_scheduler(
+            assignments, rooms, {}, DAYS[:5], 7, None, None, time_limit_seconds=20)
+        self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual({p["room_id"] for p in placements}, {1},
+                         "should pack into the smallest single room")

@@ -124,7 +124,7 @@ def placement_objective_cost(session, day, start, room_id, time_scale,
 
 def build_objective(model, sessions, session_options, x, rooms, days,
                     num_periods, preferred_theory_rooms, faculty_preferences,
-                    unplaced_ok=None):
+                    unplaced_ok=None, room_capacity=None, pack_rooms=False):
     preferred_map = normalize_preferred_rooms(preferred_theory_rooms, rooms)
     faculty_map = normalize_faculty_preferences(
         faculty_preferences, days, num_periods)
@@ -136,12 +136,40 @@ def build_objective(model, sessions, session_options, x, rooms, days,
                 placement_objective_cost(sess, d, start, r, time_scale,
                                          preferred_map, faculty_map)
                 * x[(s_idx, d, start, r)])
+    # Upper bound of everything above (compactness + preferences).
+    compact_bound = sum((num_periods + 1) * time_scale + 4 for _ in sessions) + 1
+    room_unit = 0
+    if pack_rooms:
+        # Room packing: minimise how many rooms each room type needs at
+        # once (peak concurrent use per room / identical-room pool). The
+        # rooms that ARE used then run full days instead of every room
+        # holding a few morning classes, and surplus rooms stay entirely
+        # free. Ranks above compactness; small capacity tie-break makes
+        # the solver prefer the smallest room that fits.
+        room_unit = compact_bound
+        occ = {}
+        for s_idx, sess in enumerate(sessions):
+            for (d, start, r) in session_options[s_idx]:
+                var = x[(s_idx, d, start, r)]
+                for p in range(start, start + sess["length"]):
+                    occ.setdefault((r, d, p), []).append(var)
+        by_room = {}
+        for (r, d, p), vs in occ.items():
+            by_room.setdefault(r, []).append(vs)
+        cap_of = {getattr(rm, "id", None): getattr(rm, "capacity", 0) or 0 for rm in rooms or []}
+        for r, slots in by_room.items():
+            k = (room_capacity or {}).get(r, 1)
+            peak = model.NewIntVar(0, k, f"peak_room_{r}")
+            for vs in slots:
+                if len(vs) > 0:
+                    model.Add(sum(vs) <= peak)
+            objective_terms.append((room_unit + min(cap_of.get(r, 0), 999)) * peak)
     if unplaced_ok:
-        # Best-effort mode: leaving a session out costs more than the worst
-        # possible placement of it (all secondary terms included), so the
-        # optimum always places as many periods as physically fit, and only
-        # then optimises compactness/preferences.
-        worst = (num_periods + 1) * time_scale + 4
+        # Best-effort mode: leaving a session out costs more than anything
+        # placing it could cost (it may open at most one more room, plus
+        # its compactness/preferences), so the optimum always places as
+        # many periods as physically fit, then packs rooms, then compacts.
+        worst = (num_periods + 1) * time_scale + 4 + (2 * room_unit + 1000 if room_unit else 0)
         for s_idx in unplaced_ok:
             sess = sessions[s_idx]
             penalty = worst * max(1, sess["length"]) * 4
