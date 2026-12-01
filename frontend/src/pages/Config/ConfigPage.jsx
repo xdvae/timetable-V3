@@ -11,8 +11,17 @@ import { Label } from "@/components/ui/label.jsx";
 import { useApi } from "@/hooks/use-api.js";
 import { useMutation } from "@/hooks/use-mutation.js";
 import { useToast } from "@/hooks/use-toast.js";
-import { CONFIG_DOMAINS, emitOnSuccess } from "@/lib/propagation.js";
-import { getConfig, saveConfig } from "@/services/api/config.js";
+import { ALL_DATA_DOMAINS, CONFIG_DOMAINS, emitOnSuccess } from "@/lib/propagation.js";
+import { getConfig, resetData, saveConfig } from "@/services/api/config.js";
+import { useAuth } from "@/hooks/use-auth.js";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog.jsx";
 import { cn } from "@/lib/utils";
 
 function ConfigInfoDrawer() {
@@ -553,6 +562,121 @@ function ConfigForm({ initial, onSaved }) {
   );
 }
 
+const RESET_OPTIONS = [
+  {
+    scope: "all",
+    title: "Everything",
+    description: "Rooms, teachers, programs, sections, subjects, assignments and the timetable.",
+  },
+  {
+    scope: "workload",
+    title: "Workload only",
+    description: "Programs, sections, subjects, teachers, assignments and the timetable. Rooms are kept.",
+  },
+  { scope: "rooms", title: "Rooms only", description: "All rooms and the current timetable." },
+  { scope: "timetable", title: "Timetable only", description: "The generated timetable and locked slots. Your data is kept." },
+];
+
+/** Danger zone: wipe institution data to start fresh (settings/accounts kept). */
+function DangerZone() {
+  const toast = useToast();
+  const { isAdmin } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [scope, setScope] = useState("all");
+  const [typed, setTyped] = useState("");
+  const { execute, isSubmitting, error } = useMutation(resetData);
+
+  async function handleConfirm() {
+    const res = await execute(scope);
+    if (res.ok) {
+      toast.success(res.data.message || "Data deleted.", { title: "Deleted" });
+      emitOnSuccess(res, ALL_DATA_DOMAINS);
+      setOpen(false);
+      setTyped("");
+    }
+  }
+
+  const chosen = RESET_OPTIONS.find((o) => o.scope === scope);
+  return (
+    <Panel
+      title="Delete data"
+      description="Clear out demo or old data before loading your own. Settings and user accounts are never deleted."
+      className="border-red-200"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-slate-600">This can't be undone.</p>
+        <Button
+          type="button"
+          variant="destructive"
+          onClick={() => setOpen(true)}
+          disabled={!isAdmin}
+          title={!isAdmin ? "Admin role required" : undefined}
+        >
+          <Trash2 aria-hidden="true" />
+          Delete data…
+        </Button>
+      </div>
+      <Dialog
+        open={open}
+        onOpenChange={(v) => {
+          if (!isSubmitting) {
+            setOpen(v);
+            setTyped("");
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete data</DialogTitle>
+            <DialogDescription>Choose what to delete. Settings and accounts stay.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2" role="radiogroup" aria-label="What to delete">
+            {RESET_OPTIONS.map((o) => (
+              <RadioCard
+                key={o.scope}
+                name="reset_scope"
+                value={o.scope}
+                checked={scope === o.scope}
+                onChange={setScope}
+                disabled={isSubmitting}
+                title={o.title}
+                description={o.description}
+              />
+            ))}
+          </div>
+          <div className="mt-1">
+            <Label htmlFor="reset-confirm">
+              Type <span className="font-mono font-semibold">DELETE</span> to confirm
+            </Label>
+            <Input
+              id="reset-confirm"
+              className="mt-1.5"
+              value={typed}
+              autoComplete="off"
+              onChange={(e) => setTyped(e.target.value)}
+              disabled={isSubmitting}
+            />
+          </div>
+          <MutationFailure error={error} />
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={isSubmitting}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleConfirm}
+              disabled={typed.trim() !== "DELETE" || isSubmitting}
+            >
+              {isSubmitting ? "Deleting…" : `Delete ${chosen?.title.toLowerCase() ?? ""}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Panel>
+  );
+}
+
 export function ConfigPage() {
   const { data: config, error, isLoading, retry } = useApi(getConfig, ["config"]);
 
@@ -580,6 +704,9 @@ export function ConfigPage() {
     >
       <div className="max-w-[720px]">
         <ConfigForm key={config.id} initial={config} onSaved={retry} />
+        <div className="mt-8">
+          <DangerZone />
+        </div>
       </div>
     </Page>
   );

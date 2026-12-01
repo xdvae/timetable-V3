@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/dropdown-menu.jsx";
 import { useToast } from "@/hooks/use-toast.js";
 import { getImportRowErrors, safeMessage } from "@/lib/failures.js";
-import { emitOnSuccess, IMPORT_WORKLOAD_DOMAINS, ROOMS_DOMAINS } from "@/lib/propagation.js";
+import { ALL_DATA_DOMAINS, emitOnSuccess, IMPORT_WORKLOAD_DOMAINS, ROOMS_DOMAINS } from "@/lib/propagation.js";
 import { cn } from "@/lib/utils.js";
 import { downloadSample, importRoomsCsv, importWorkloadCsv } from "@/services/api/import.js";
 
@@ -283,8 +283,11 @@ function ImportCard({
   sampleHref,
   sampleLabel,
   invalidateOn,
+  replaceLabel,
+  replaceHint,
 }) {
   const toast = useToast();
+  const [replace, setReplace] = useState(true);
   const inputRef = useRef(null);
   const [file, setFile] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -333,14 +336,14 @@ function ImportCard({
     setResult(null);
     setError(null);
     try {
-      const response = await upload(file);
+      const response = await upload(file, { replace });
       setResult(response);
       if (response.errors?.length > 0) {
         toast.warning(response.message, { title: successTitle });
       } else {
         toast.success(response.message, { title: successTitle });
       }
-      emitOnSuccess({ ok: true }, invalidateOn);
+      emitOnSuccess({ ok: true }, replace ? ALL_DATA_DOMAINS : invalidateOn);
       setFile(null);
       if (inputRef.current) inputRef.current.value = "";
     } catch (err) {
@@ -440,10 +443,35 @@ function ImportCard({
           </div>
         ) : null}
 
+        {replaceLabel ? (
+          <label
+            className={cn(
+              "flex items-start gap-3 rounded-md border px-3 py-2.5 text-sm transition",
+              replace ? "border-amber-300 bg-amber-50/70" : "border-slate-200"
+            )}
+          >
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 accent-[#0F172A]"
+              checked={replace}
+              onChange={(e) => setReplace(e.target.checked)}
+              disabled={isImporting}
+            />
+            <span>
+              <span className="font-medium text-slate-900">{replaceLabel}</span>
+              <span className="block text-xs text-slate-600">
+                {replace
+                  ? replaceHint
+                  : "Off: rows are added to what's already there (matching items are kept)."}
+              </span>
+            </span>
+          </label>
+        ) : null}
+
         <div>
           <Button onClick={handleUpload} disabled={!file || isImporting}>
             <Upload aria-hidden="true" />
-            {isImporting ? "Uploading…" : `Upload ${title}`}
+            {isImporting ? "Uploading…" : replace && replaceLabel ? `Replace with this ${title}` : `Upload ${title}`}
           </Button>
         </div>
       </div>
@@ -547,8 +575,10 @@ export function ImportPage() {
               <ImportCard
                 inputId="rooms-csv"
                 title="Rooms CSV"
-                description="Theory rooms and laboratory capacities. Existing rooms are updated in place."
+                description="Theory rooms and laboratory capacities."
                 upload={importRoomsCsv}
+                replaceLabel="Replace all existing rooms"
+                replaceHint="All current rooms (and the current timetable) are removed and replaced by this file. If the file has no valid rows, nothing is deleted."
                 successTitle="Rooms import finished"
                 sampleHref="/import/sample/rooms"
                 sampleLabel="Download sample rooms CSV"
@@ -561,6 +591,8 @@ export function ImportPage() {
                 title="Workload CSV"
                 description="Teaching assignments, sections, and faculty loads. Lab groups are generated automatically."
                 upload={importWorkloadCsv}
+                replaceLabel="Replace existing workload"
+                replaceHint="Programs, sections, subjects, teachers, assignments and the current timetable are removed and replaced by this file. Rooms are kept. If the file has no valid rows, nothing is deleted."
                 successTitle="Workload import finished"
                 sampleHref="/import/sample/workload"
                 sampleLabel="Download sample workload CSV"

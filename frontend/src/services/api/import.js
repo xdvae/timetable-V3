@@ -11,18 +11,21 @@ import { api, downloadFile } from "./client.js";
  * Missing file → 422 { error, field_errors: { file } }.
  * All parsing/validation stays server-side in csv_import.py.
  */
-function uploadCsv(path, file) {
+function uploadCsv(path, file, { replace = false } = {}) {
   const form = new FormData();
   form.append("file", file);
+  form.append("mode", replace ? "replace" : "merge");
   return api.post(path, form);
 }
 
-export function importRoomsCsv(file) {
-  return uploadCsv("/api/import/rooms", file);
+/** @param {File} file @param {{replace?: boolean}} [opts] replace = delete existing rooms first */
+export function importRoomsCsv(file, opts) {
+  return uploadCsv("/api/import/rooms", file, opts);
 }
 
-export function importWorkloadCsv(file) {
-  return uploadCsv("/api/import/workload", file);
+/** @param {File} file @param {{replace?: boolean}} [opts] replace = delete existing workload first (rooms kept) */
+export function importWorkloadCsv(file, opts) {
+  return uploadCsv("/api/import/workload", file, opts);
 }
 
 /** Download a sample CSV template (`rooms` or `workload`). */

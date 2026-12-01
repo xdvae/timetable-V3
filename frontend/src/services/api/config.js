@@ -26,3 +26,11 @@ export function getConfig() {
 export function saveConfig(payload) {
   return api.post("/api/config", payload);
 }
+
+/**
+ * Danger zone: delete institution data. scope: "all" | "workload" | "rooms" | "timetable".
+ * Settings and user accounts are never deleted.
+ */
+export function resetData(scope) {
+  return api.post("/api/admin/reset-data", { scope, confirm: "DELETE" });
+}

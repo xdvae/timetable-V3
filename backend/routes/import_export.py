@@ -54,9 +54,23 @@ def api_import_rooms():
     file = request.files.get("file")
     if not file or file.filename == "":
         raise ApiError("Choose a rooms CSV file first.", 422, {"file": "Choose a rooms CSV file first."})
-    counts, errors = csv_import.import_rooms_csv(file)
-    return jsonify({"ok": True,
-                    "message": f"Rooms import: {counts['created']} created, {counts['updated']} updated.",
+    replace = _replace_mode()
+    try:
+        removed = _reset_for_replace("rooms") if replace else {}
+        counts, errors = csv_import.import_rooms_csv(file, commit=False)
+        if replace and not (counts["created"] or counts["updated"]):
+            db.session.rollback()
+            raise ApiError("No valid rows in this file, so your existing rooms were "
+                           "kept. Fix the rows below and upload again.", 422,
+                           {"file": "No valid rows."}, details={"row_errors": errors[:50]},
+                           failures=[{"code": "IMPORT_ROW", "message": e} for e in errors[:50]])
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    prefix = "Replaced all rooms. " if replace else ""
+    return jsonify({"ok": True, "replaced": replace, "removed": removed,
+                    "message": f"{prefix}Rooms import: {counts['created']} created, {counts['updated']} updated.",
                     "counts": counts, "errors": errors})
 
 
@@ -69,8 +83,40 @@ def api_import_workload():
         raise ApiError("Choose a workload CSV file first.", 422,
                        {"file": "Choose a workload CSV file first."})
     cfg = _get_config()
-    counts, errors = csv_import.import_workload_csv(file, cfg)
+    replace = _replace_mode()
+    try:
+        removed = _reset_for_replace("workload") if replace else {}
+        counts, errors = csv_import.import_workload_csv(file, cfg, commit=False)
+        if replace and not counts.get("assignments"):
+            db.session.rollback()
+            raise ApiError("No valid rows in this file, so your existing data was "
+                           "kept. Fix the rows below and upload again.", 422,
+                           {"file": "No valid rows."}, details={"row_errors": errors[:50]},
+                           failures=[{"code": "IMPORT_ROW", "message": e} for e in errors[:50]])
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
     summary = ", ".join(f"{v} {k}" for k, v in counts.items()) or "nothing new"
-    return jsonify({"ok": True, "message": f"Workload import: {summary}.",
+    prefix = "Replaced previous workload (rooms kept). " if replace else ""
+    return jsonify({"ok": True, "replaced": replace, "removed": removed,
+                    "message": f"{prefix}Workload import: {summary}.",
                     "counts": counts, "errors": errors})
+
+
+def _replace_mode():
+    """Form/query flag: mode=replace wipes the old data in the same
+    transaction as the import (all-or-nothing). Default: merge."""
+    mode = (request.form.get("mode") or request.args.get("mode") or "merge").strip().lower()
+    if mode not in ("merge", "replace"):
+        raise ApiError("mode must be 'merge' or 'replace'.", 422, {"mode": "Invalid mode."})
+    return mode == "replace"
+
+
+def _reset_for_replace(scope):
+    from backend.data_reset import ResetBlocked, reset_data
+    try:
+        return reset_data(scope)
+    except ResetBlocked as exc:
+        raise ApiError(str(exc), 409, code=error_contract.CONFLICT)
 

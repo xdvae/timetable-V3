@@ -223,3 +223,34 @@ def api_room_delete(room_id):
     db.session.commit()
     return jsonify({"ok": True, "message": "Room deleted."})
 
+
+
+@config_bp.route("/admin/reset-data", methods=["POST"])
+@require_role("admin")
+def api_reset_data():
+    """Danger zone: delete institution data (never settings or accounts).
+
+    Body: {"scope": "all"|"workload"|"rooms"|"timetable", "confirm": "DELETE"}
+    """
+    from backend.data_reset import SCOPES, ResetBlocked, reset_data
+    data = _data()
+    scope = (data.get("scope") or "all").strip().lower()
+    if scope not in SCOPES:
+        raise ApiError(f"scope must be one of: {', '.join(SCOPES)}.", 422,
+                       {"scope": "Invalid scope."})
+    if (data.get("confirm") or "").strip() != "DELETE":
+        raise ApiError("Type DELETE to confirm.", 422, {"confirm": "Type DELETE to confirm."})
+    try:
+        removed = reset_data(scope)
+        db.session.commit()
+    except ResetBlocked as exc:
+        db.session.rollback()
+        raise ApiError(str(exc), 409, code=error_contract.CONFLICT)
+    except Exception:
+        db.session.rollback()
+        raise
+    total = sum(removed.values())
+    label = {"all": "All data", "workload": "Workload data", "rooms": "Rooms",
+             "timetable": "The timetable"}[scope]
+    return jsonify({"ok": True, "scope": scope, "removed": removed,
+                    "message": f"{label} deleted ({total} records)."})

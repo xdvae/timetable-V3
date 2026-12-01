@@ -46,7 +46,7 @@ def _int_cell(raw, field):
     return int(m.group())
 
 
-def import_rooms_csv(file_storage):
+def import_rooms_csv(file_storage, commit=True):
     text = file_storage.read().decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
     created, updated, errors = 0, 0, []
@@ -88,11 +88,14 @@ def import_rooms_csv(file_storage):
             db.session.add(room)
             existing_by_key[name.casefold()] = room
             created += 1
-    db.session.commit()
+    if commit:
+        db.session.commit()
+    else:
+        db.session.flush()
     return {"created": created, "updated": updated}, errors
 
 
-def import_workload_csv(file_storage, cfg):
+def import_workload_csv(file_storage, cfg, commit=True):
     text = file_storage.read().decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
 
@@ -228,5 +231,8 @@ def import_workload_csv(file_storage, cfg):
                     ))
                     counts["assignments"] += 1
 
-    db.session.commit()
+    if commit:
+        db.session.commit()
+    else:
+        db.session.flush()
     return dict(counts), errors

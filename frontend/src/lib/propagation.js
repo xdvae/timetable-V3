@@ -106,3 +106,10 @@ export function emitOnSuccess(result, domains) {
   emitInvalidation(domains);
   return true;
 }
+
+/** Everything: bulk replace/reset touches every domain. */
+export const ALL_DATA_DOMAINS = Object.freeze([
+  "rooms", "faculty", "programs", "subjects", "enrollments", "sections",
+  "assignments", "overview", "schedule", "specializations", "preferences",
+  "lockedBlocks", "dashboard",
+]);
