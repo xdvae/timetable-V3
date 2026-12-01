@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from "@/components/ui/select.jsx";
 import { useApi } from "@/hooks/use-api.js";
+import { ApiError } from "@/services/api/client.js";
 import { useAuth } from "@/hooks/use-auth.js";
 import { useMutation } from "@/hooks/use-mutation.js";
 import { useToast } from "@/hooks/use-toast.js";
@@ -92,14 +93,26 @@ function GeneratePanel({ onGenerated }) {
   const finishWatching = useCallback(
     (run, mine) => {
       setWatching(null);
+      const stored = run?.result && typeof run.result === "object" ? run.result : null;
       if (run?.status === "completed") {
-        const data = { message: "Timetable generated.", status: "COMPLETED" };
+        const data = {
+          message: stored?.message || "Timetable generated.",
+          status: stored?.status || "COMPLETED",
+          placements: stored?.placements,
+        };
         setResult({ ok: true, data });
-        if (mine) toast.success("Timetable generated.", { title: "Schedule generated" });
+        if (mine) toast.success(data.message, { title: "Schedule generated" });
         onGenerated();
         emitOnSuccess({ ok: true, data }, GENERATION_DOMAINS);
       } else if (run?.status === "failed") {
-        const error = new Error(run.error_message || "Scheduling failed.");
+        // Rebuild an ApiError-shaped error so FailureList can show the
+        // structured problems (rooms/teachers/sections) from the server.
+        const error = new ApiError(
+          (stored && typeof stored.error === "string" && stored.error) ||
+            run.error_message ||
+            "Scheduling failed.",
+          { status: 422, payload: stored }
+        );
         setResult({ ok: false, error });
         if (mine) toast.error(safeMessage(error.message, "Scheduling failed."), { title: "Scheduling failed" });
       }
@@ -179,6 +192,11 @@ function GeneratePanel({ onGenerated }) {
     const begin = Date.now();
     setStartedAt(begin);
     const res = await execute();
+    if (res.ok && res.data?.async) {
+      // Background run: the server keeps solving; follow it via polling.
+      setWatching({ runId: res.data.run_id ?? null, startedAt: begin, mine: true, expected: res.data.time_limit_seconds });
+      return;
+    }
     if (res.ok) {
       setResult({ ok: true, data: res.data });
       toast.success(res.data.message || "Timetable generated.", { title: "Schedule generated" });
@@ -235,10 +253,11 @@ function GeneratePanel({ onGenerated }) {
       {watching ? (
         <GenerationProgress
           startedAt={watching.startedAt}
+          expectedSeconds={watching.expected ? Math.max(8, watching.expected / 2) : 14}
           title={watching.mine ? "Generating timetable" : "Another generation is in progress"}
           note={
             watching.mine
-              ? "The connection dropped, but the server is still working — we'll show the result as soon as it's saved."
+              ? "Large timetables can take a minute or two. You can leave this page — the current timetable stays in place until the new one is saved."
               : "Started by another administrator or tab. The button unlocks automatically when it finishes."
           }
         />

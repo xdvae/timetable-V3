@@ -1,5 +1,5 @@
 """Domain routes: timetable."""
-from flask import Blueprint, g, jsonify, request
+from flask import current_app, Blueprint, g, jsonify, request
 from sqlalchemy import func
 
 from backend import errors as error_contract
@@ -116,6 +116,9 @@ def api_free_faculty():
 
 
 _SOLVER_EXECUTOR = ThreadPoolExecutor(max_workers=1)
+# Background generation jobs (each waits on the single solver executor, so
+# at most one CP-SAT solve runs per process; the DB lock covers processes).
+_GENERATION_THREADS = ThreadPoolExecutor(max_workers=2)
 
 
 def _solver_time_limit():
@@ -134,7 +137,18 @@ def _solver_run_json(run):
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
         "error_message": run.error_message,
+        "result": _parse_result(getattr(run, "result_json", None)),
     }
+
+
+def _parse_result(raw):
+    import json as _json
+    if not raw:
+        return None
+    try:
+        return _json.loads(raw)
+    except ValueError:
+        return None
 
 
 @timetable_bp.route("/schedule/status", methods=["GET"])
@@ -162,7 +176,7 @@ def api_schedule_run():
     advisory_xact_lock("solver-run")
     # A run whose worker died (OOM, deploy, gunicorn timeout) is reclaimed
     # after 3 minutes instead of blocking generation for everyone.
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=3)
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=_solver_time_limit() + 120)
     active_run = SolverRun.query.filter(
         SolverRun.status.in_(["queued", "running"]),
     ).order_by(SolverRun.id.desc()).first()
@@ -281,12 +295,120 @@ def api_schedule_run():
 
     snap_assignments = [_snapshot_assignment(a) for a in assignments]
     snap_rooms = [_snapshot_room(r) for r in rooms]
+
+    # Instant, explainable feasibility pre-check: if the data can't possibly
+    # produce a timetable (too few rooms, overbooked teachers/sections), say
+    # exactly why in milliseconds instead of running the solver to timeout.
+    try:
+        from backend.solver import precheck as _pc
+        from backend.solver.variables import expand_sessions as _expand
+        _plain = [a for a in snap_assignments
+                  if getattr(a, "specialization_id", None) is None]
+        _sessions = _expand(_plain)
+        _pre_failures = _pc.run_precheck(
+            _sessions, snap_rooms, faculty_unavail,
+            {f.id: f.name for f in Faculty.query.all()},
+            {f"section:{s.id}": s.name for s in Section.query.all()},
+            days, len(periods),
+            cfg.break_after_periods if cfg.break_after_periods else None,
+            cfg.max_consecutive_teaching)
+    except Exception:  # never let the pre-check itself block generation
+        current_app.logger.exception("schedule precheck crashed")
+        _pre_failures = []
+    if _pre_failures:
+        summary = _pc.summarize(_pre_failures)
+        run_record.status = "failed"
+        run_record.finished_at = datetime.now(timezone.utc)
+        run_record.error_message = summary[:500]
+        db.session.commit()
+        _details = {"reason": summary, "precheck": True,
+                    "problems": len(_pre_failures)}
+        if locked_ids:
+            _details["locked_block_ids"] = locked_ids
+        raise ApiError(summary, 422, code="SCHEDULING_INFEASIBLE",
+                       details=_details, failures=_pre_failures[:50])
     _assign_spec = {a.id: getattr(a, "specialization_id", None)
                     for a in snap_assignments}
     # End the read transaction before the (long) solve so no connection sits
     # "idle in transaction" holding locks for 30s.
     db.session.commit()
 
+    run_record_id = run_record.id
+    solve_args = dict(
+        assignments=snap_assignments, rooms=snap_rooms,
+        faculty_unavailable=faculty_unavail, days=days,
+        num_periods=len(periods),
+        break_after=cfg.break_after_periods if cfg.break_after_periods else None,
+        max_consecutive=cfg.max_consecutive_teaching,
+        time_limit_seconds=_solver_time_limit(),
+        locked_placements=locked_placements,
+        specialization_data=specialization_data,
+        preferred_theory_rooms=preferred_theory_rooms,
+        faculty_preferences=faculty_pref_rows,
+    )
+    import os as _os
+    import sys as _sys
+    _testing = (current_app.config.get("TESTING", False)
+                or "pytest" in _sys.modules
+                or _os.environ.get("TESTING", "").strip().lower() in ("1", "true", "yes"))
+    run_async = not _testing and request.args.get("sync") != "1"
+    if not run_async:
+        return _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec)
+
+    # Background generation: the HTTP request returns immediately (no proxy
+    # or gunicorn timeout can kill a long solve) and the client polls
+    # /api/schedule/status, which reports the stored result or failures.
+    app_obj = current_app._get_current_object()
+
+    def _job():
+        with app_obj.app_context():
+            try:
+                resp = _solve_and_finish(run_record_id, solve_args, locked_ids,
+                                         _assign_spec)
+                payload = resp.get_json() if hasattr(resp, "get_json") else None
+                _store_run_result(run_record_id, payload or {"ok": True})
+            except ApiError as err:
+                _store_run_result(run_record_id, error_contract.error_payload(
+                    code=err.code, message=err.message, status=err.status,
+                    details=err.details, field_errors=err.field_errors,
+                    failures=err.failures), failed=True)
+            except Exception as exc:  # noqa: BLE001
+                app_obj.logger.exception("background schedule generation failed")
+                _store_run_result(run_record_id, error_contract.error_payload(
+                    code=error_contract.INTERNAL_ERROR,
+                    message="Generation failed unexpectedly. Please try again.",
+                    status=500), failed=True, error=str(exc))
+            finally:
+                db.session.remove()
+
+    _GENERATION_THREADS.submit(_job)
+    return jsonify({"ok": True, "async": True, "run_id": run_record_id,
+                    "status": "running",
+                    "message": "Timetable generation started.",
+                    "time_limit_seconds": solve_args["time_limit_seconds"]}), 202
+
+
+def _store_run_result(run_id, payload, failed=False, error=None):
+    """Persist the outcome of a background run for /api/schedule/status."""
+    import json as _json
+    try:
+        db.session.rollback()
+        rec = db.session.get(SolverRun, run_id)
+        if rec is None:
+            return
+        rec.result_json = _json.dumps(payload)[:200000]
+        if failed and rec.status in ("queued", "running"):
+            rec.status = "failed"
+            rec.finished_at = datetime.now(timezone.utc)
+            rec.error_message = ((payload or {}).get("error") or error or "failed")[:500]
+        db.session.commit()
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+
+
+def _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec):
+    """Run the solver and persist the outcome. Returns a Flask response on
+    success; raises ApiError on failure (the previous timetable is kept)."""
     def _fail_run(message):
         db.session.rollback()
         rec = db.session.get(SolverRun, run_record_id)
@@ -296,20 +418,8 @@ def api_schedule_run():
             rec.error_message = (message or "failed")[:500]
             db.session.commit()
 
-    run_record_id = run_record.id
-
     try:
-        future = _SOLVER_EXECUTOR.submit(
-            api_facade.run_scheduler,
-            snap_assignments, snap_rooms, faculty_unavail, days, len(periods),
-            cfg.break_after_periods if cfg.break_after_periods else None,
-            cfg.max_consecutive_teaching,
-            time_limit_seconds=_solver_time_limit(),
-            locked_placements=locked_placements,
-            specialization_data=specialization_data,
-            preferred_theory_rooms=preferred_theory_rooms,
-            faculty_preferences=faculty_pref_rows,
-        )
+        future = _SOLVER_EXECUTOR.submit(api_facade.run_scheduler, **solve_args)
         status, placements, message = future.result()
     except Exception as exc:
         _fail_run(str(exc))
@@ -384,6 +494,8 @@ def api_schedule_run():
                 "was saved — please generate again.", 409,
                 code=error_contract.CONFLICT)
         raise
+
+
 
 
 def _persist_placements(placements, run_id, status, run_record, locked_ids,

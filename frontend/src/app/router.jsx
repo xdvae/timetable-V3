@@ -52,6 +52,7 @@ function page(Component) {
 
 const SignUpPage = lazyPage(() => import("@/pages/Auth/SignUpPage.jsx"), "SignUpPage");
 const ForgotPasswordPage = lazyPage(() => import("@/pages/Auth/ForgotPasswordPage.jsx"), "ForgotPasswordPage");
+const EmailConfirmedPage = lazyPage(() => import("@/pages/Auth/EmailConfirmedPage.jsx"), "EmailConfirmedPage");
 const ResetPasswordPage = lazyPage(() => import("@/pages/Auth/ResetPasswordPage.jsx"), "ResetPasswordPage");
 const StaffPage = lazyPage(() => import("@/pages/Staff/StaffPage.jsx"), "StaffPage");
 const DashboardPage = lazyPage(() => import("@/pages/Dashboard/DashboardPage.jsx"), "DashboardPage");
@@ -86,6 +87,7 @@ export const router = createBrowserRouter([
   { path: "/signup", element: page(SignUpPage) },
   { path: "/forgot-password", element: page(ForgotPasswordPage) },
   { path: "/reset-password", element: page(ResetPasswordPage) },
+  { path: "/auth/confirmed", element: page(EmailConfirmedPage) },
   {
     element: (
       <RequireAuth>

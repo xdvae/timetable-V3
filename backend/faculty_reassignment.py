@@ -394,7 +394,8 @@ def _check_consecutive(slim, snap, *, new_faculty_id, assignment_classes,
         occupied.update(want)
         res = rules.check_faculty_consecutive(
             occupied, snap.max_consecutive,
-            faculty_id=new_faculty_id, day=day)
+            faculty_id=new_faculty_id, day=day,
+            break_after=snap.break_after)
         if not res.ok:
             details = dict(res.details)
             details.update({"assignment_id": assignment_id,

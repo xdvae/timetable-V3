@@ -12,7 +12,7 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                            rooms, locked_placements, locked_room, locked_fac,
                            locked_grp, locked_theory, locked_ids,
                            cohort_order, spec_section_union,
-                           _locked_infeasible):
+                           _locked_infeasible, room_capacity=None):
     for s_idx, sess in enumerate(sessions):
         opts = session_options[s_idx]
         if not opts:
@@ -52,8 +52,12 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
             for p in range(start, start + sess["length"]):
                 room_occ.setdefault((r, d, p), []).append(var)
     # H5 (logical counterpart: schedule_rules.check_no_overlap over room occupancy).
+    # room_capacity: pooled identical rooms (runner.run_scheduler) — a pool
+    # of k rooms may host up to k simultaneous blocks.
     for key, vlist in room_occ.items():
-        model.Add(sum(vlist) <= 1)
+        cap = (room_capacity or {}).get(key[0], 1)
+        if len(vlist) > cap:
+            model.Add(sum(vlist) <= cap)
 
     fac_occ = build_occupancy(lambda sess: sess["faculty_id"])
     # H6 (logical counterpart: schedule_rules.check_no_overlap over faculty occupancy).
@@ -184,9 +188,16 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
     if max_consecutive and max_consecutive > 0:
         window = max_consecutive + 1
         fac_ids = {sess["faculty_id"] for sess in sessions}
+        # Windows stay inside one teaching segment: the lunch break resets
+        # the streak (teaching just before and just after lunch is not "in
+        # a row"). Previously windows spanned the break, which wrongly
+        # banned e.g. 11-1 + 2-3 and made lab-heavy loads infeasible.
+        from backend.schedule_rules import teaching_segments
+        _win_starts = [seg[i] for seg in teaching_segments(num_periods, break_after)
+                       for i in range(len(seg) - window + 1)]
         for fid in fac_ids:
             for d in days:
-                for p0 in range(0, num_periods - window + 1):
+                for p0 in _win_starts:
                     terms = []
                     for p in range(p0, p0 + window):
                         terms.extend(fac_occ.get((fid, d, p), []))

@@ -37,7 +37,12 @@ export function getFailures(error) {
 }
 
 /** Short human-readable label per known backend rule code. */
-export const FAILURE_LABELS = {  FACULTY_UNAVAILABLE: "Faculty unavailable",
+export const FAILURE_LABELS = {
+  ROOM_SHORTAGE: "Not enough rooms",
+  NO_COMPATIBLE_ROOM: "No room big enough",
+  FACULTY_OVERLOAD: "Teacher overbooked",
+  SECTION_OVERLOAD: "Section overbooked",
+  FACULTY_UNAVAILABLE: "Faculty unavailable",
   FACULTY_CONFLICT: "Faculty double-booked",
   FACULTY_CONSECUTIVE: "Consecutive-teaching limit",
   LOCKED_BLOCK: "Locked timetable block",

@@ -31,9 +31,80 @@ from backend.solver.soft_objectives import build_objective
 
 
 def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
-                   break_after, max_consecutive, time_limit_seconds=30,
-                   locked_placements=None, specialization_data=None,
-                   preferred_theory_rooms=None, faculty_preferences=None):
+                  break_after, max_consecutive, time_limit_seconds=30,
+                  locked_placements=None, specialization_data=None,
+                  preferred_theory_rooms=None, faculty_preferences=None):
+    """Solve with identical rooms pooled, then assign concrete rooms.
+
+    Rooms that are interchangeable for every rule (same type, capacity and
+    equipment, not locked, not anyone's preferred home room) are modelled as
+    one pool with a capacity instead of N separate rooms. That removes the
+    room-permutation symmetry that dominated the search (216k -> far fewer
+    booleans on a real 25-room campus) without losing any timetable: blocks
+    have fixed times, so a pool with k rooms can host any set of blocks that
+    never exceeds k at once (interval partitioning), and the post-solve
+    assignment below always succeeds. Set SOLVER_ROOM_POOLING=0 to disable.
+    """
+    if os.environ.get("SOLVER_ROOM_POOLING", "1") == "0" or not rooms:
+        return _run_scheduler_core(
+            assignments, rooms, faculty_unavailable, days, num_periods,
+            break_after, max_consecutive, time_limit_seconds,
+            locked_placements, specialization_data, preferred_theory_rooms,
+            faculty_preferences)
+    pinned = {p.get("room_id") for p in (locked_placements or [])}
+    pinned |= {rid for rid in (preferred_theory_rooms or {}).values() if rid is not None}
+    pools = {}
+    for r in rooms:
+        key = (("single", r.id) if r.id in pinned
+               else ("pool", r.room_type, r.capacity, r.equipment_count))
+        pools.setdefault(key, []).append(r)
+    reps = []
+    members = {}
+    for key, group in pools.items():
+        group = sorted(group, key=lambda r: r.id)
+        reps.append(group[0])
+        members[group[0].id] = [r.id for r in group]
+    rep_order = {r.id: i for i, r in enumerate(rooms)}
+    reps.sort(key=lambda r: rep_order[r.id])
+    capacity = {rid: len(ids) for rid, ids in members.items()}
+    status, placements, message = _run_scheduler_core(
+        assignments, reps, faculty_unavailable, days, num_periods,
+        break_after, max_consecutive, time_limit_seconds,
+        locked_placements, specialization_data, preferred_theory_rooms,
+        faculty_preferences, room_capacity=capacity)
+    if status not in ("OPTIMAL", "FEASIBLE") or not placements:
+        return status, placements, message
+    # Interval partitioning per (pool, day): earliest start first, first
+    # room free for the whole block. Optimal for intervals on a line.
+    busy = set()
+    by_pool_day = {}
+    for i, pl in enumerate(placements):
+        by_pool_day.setdefault((pl["room_id"], pl["day"]), []).append(i)
+    for (rep_id, day), idxs in by_pool_day.items():
+        ids = members.get(rep_id, [rep_id])
+        idxs.sort(key=lambda i: (placements[i]["start_period"], -placements[i]["length"]))
+        for i in idxs:
+            pl = placements[i]
+            span = range(pl["start_period"], pl["start_period"] + pl["length"])
+            for rid in ids:
+                if all((rid, day, p) not in busy for p in span):
+                    pl["room_id"] = rid
+                    busy.update((rid, day, p) for p in span)
+                    break
+            else:  # cannot happen when pool capacity held; stay safe
+                return _run_scheduler_core(
+                    assignments, rooms, faculty_unavailable, days, num_periods,
+                    break_after, max_consecutive, time_limit_seconds,
+                    locked_placements, specialization_data,
+                    preferred_theory_rooms, faculty_preferences)
+    return status, placements, message
+
+
+def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_periods,
+                        break_after, max_consecutive, time_limit_seconds=30,
+                        locked_placements=None, specialization_data=None,
+                        preferred_theory_rooms=None, faculty_preferences=None,
+                        room_capacity=None):
     """
     faculty_unavailable: dict faculty_id -> set of "day:period" strings
     locked_placements: optional list of fixed dicts, each with
@@ -163,7 +234,8 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
             _fac_by_day.setdefault((fid, day), set()).add(p)
         for (fid, day), occ in _fac_by_day.items():
             if not check_faculty_consecutive(occ, max_consecutive,
-                                             faculty_id=fid, day=day).ok:
+                                             faculty_id=fid, day=day,
+                                             break_after=break_after).ok:
                 return _locked_infeasible(
                     f"locked blocks alone exceed the consecutive-teaching "
                     f"limit for faculty {fid} on {day}.")
@@ -369,7 +441,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                 if max_consecutive and max_consecutive > 0 and locked_placements:
                     fbase = set(locked_fac_day.get((sess["faculty_id"], day), set()))
                     fbase.update(range(start, start + sess["length"]))
-                    if max_run_length(fbase) > max_consecutive:
+                    if max_run_length(fbase, break_after) > max_consecutive:
                         continue
                 for room in rooms_ok:
                     if locked_placements:
@@ -392,7 +464,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
         rooms, locked_placements, locked_room, locked_fac,
         locked_group, locked_theory, locked_ids,
         cohort_order, spec_section_union,
-        _locked_infeasible,
+        _locked_infeasible, room_capacity=room_capacity,
     )
     if err is not None:
         return err
@@ -402,8 +474,41 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
         num_periods, preferred_theory_rooms, faculty_preferences,
     )
 
+    # Warm start: a fast greedy timetable as a solution hint, so CP-SAT
+    # begins from a feasible point instead of searching for one (on big
+    # instances that first search took 20s+ even on 2 dedicated cores).
+    hint_complete = False
+    if os.environ.get("SOLVER_GREEDY_HINT", "0") == "1":
+        try:
+            from backend.solver.greedy import build_greedy_hint
+            _t0 = time.monotonic()
+            hint = build_greedy_hint(
+                sessions, session_options, days, num_periods, break_after,
+                max_consecutive,
+                skip={i for i, flag in enumerate(is_spec_idx) if flag},
+                room_capacity=room_capacity)
+            for s_idx, opts in enumerate(session_options):
+                choice = hint.get(s_idx)
+                if choice is None:
+                    continue
+                for o in opts:
+                    model.AddHint(x[(s_idx,) + tuple(o)], 1 if tuple(o) == tuple(choice) else 0)
+            hint_complete = len(hint) == len(sessions)
+            if os.environ.get("SOLVER_DEBUG"):
+                print(f"[solver] greedy placed {len(hint)}/{len(sessions)} in "
+                      f"{time.monotonic() - _t0:.2f}s", flush=True)
+        except Exception as exc:  # the hint is an optimisation only
+            if os.environ.get("SOLVER_DEBUG"):
+                print(f"[solver] greedy hint failed: {exc!r}", flush=True)
+
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit_seconds
+    if os.environ.get("SOLVER_LOG") == "1":
+        solver.parameters.log_search_progress = True
+    if hint_complete:
+        # Make CP-SAT try the hinted assignment first; it is still fully
+        # validated against every constraint.
+        solver.parameters.repair_hint = True
     max_workers = int(os.environ.get("SOLVER_MAX_WORKERS", "8") or 8)
     solver.parameters.num_search_workers = max(1, min(max_workers, os.cpu_count() or 1))
     # Stop as soon as the solution is provably within the gap of optimal

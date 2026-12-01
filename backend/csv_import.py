@@ -15,32 +15,78 @@ def _split_evenly(total, n):
     return [base + 1] * rem + [base] * (n - rem)
 
 
+_ROOM_HEADER_ALIASES = {
+    "name": "name", "room": "name", "room_name": "name", "room_no": "name",
+    "room_number": "name",
+    "room_type": "room_type", "type": "room_type", "kind": "room_type",
+    "capacity": "capacity", "seats": "capacity", "size": "capacity",
+    "equipment_count": "equipment_count", "equipment": "equipment_count",
+    "computers": "equipment_count", "systems": "equipment_count",
+    "workstations": "equipment_count",
+}
+_ROOM_TYPE_ALIASES = {
+    "theory": "theory", "classroom": "theory", "class": "theory",
+    "lecture": "theory", "lecture hall": "theory", "hall": "theory",
+    "seminar": "theory", "tutorial": "theory",
+    "lab": "lab", "laboratory": "lab", "practical": "lab",
+    "computer lab": "lab", "workshop": "lab",
+}
+
+
+def _norm_header(h):
+    key = "_".join((h or "").strip().lower().replace("-", " ").split())
+    return _ROOM_HEADER_ALIASES.get(key, key)
+
+
+def _int_cell(raw, field):
+    import re as _re
+    m = _re.search(r"\d+", raw or "")
+    if not m:
+        raise ValueError(f"{field} must be a number, got '{(raw or '').strip()}'")
+    return int(m.group())
+
+
 def import_rooms_csv(file_storage):
     text = file_storage.read().decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
     created, updated, errors = 0, 0, []
-    for i, row in enumerate(reader, start=2):
+    existing_by_key = {r.name.casefold(): r for r in Room.query.all()}
+    for i, raw_row in enumerate(reader, start=2):
+        row = {_norm_header(k): (v or "") for k, v in raw_row.items() if k is not None}
+        if not any(v.strip() for v in row.values()):
+            continue  # blank line
         try:
+            if "name" not in row:
+                raise KeyError("missing 'name' column")
             name = normalize_room_name(row["name"])
-            room_type = row["room_type"].strip().lower()
-            capacity = int(row["capacity"])
-            equip_raw = (row.get("equipment_count") or "").strip()
-            equipment_count = int(equip_raw) if equip_raw else None
-            if room_type not in ("theory", "lab"):
-                raise ValueError(f"room_type must be 'theory' or 'lab', got '{room_type}'")
+            rt_raw = " ".join(row.get("room_type", "").strip().lower().split())
+            room_type = _ROOM_TYPE_ALIASES.get(rt_raw)
+            if room_type is None and rt_raw.endswith("lab"):
+                room_type = "lab"
+            if room_type is None:
+                raise ValueError(
+                    f"room_type must be 'theory' or 'lab' (got '{rt_raw or 'blank'}')")
+            capacity = _int_cell(row.get("capacity"), "capacity")
+            if capacity <= 0:
+                raise ValueError("capacity must be greater than 0")
+            equip_raw = row.get("equipment_count", "").strip()
+            equipment_count = _int_cell(equip_raw, "equipment_count") if equip_raw else None
         except (KeyError, ValueError, RoomNameError) as ex:
-            errors.append(f"Row {i}: {ex}")
+            msg = ex.args[0] if ex.args else str(ex)
+            errors.append(f"Row {i}: {msg}")
             continue
 
-        existing = Room.query.filter_by(name=name).first()
+        existing = existing_by_key.get(name.casefold())
         if existing:
             existing.room_type = room_type
             existing.capacity = capacity
             existing.equipment_count = equipment_count
             updated += 1
         else:
-            db.session.add(Room(name=name, room_type=room_type, capacity=capacity,
-                                 equipment_count=equipment_count))
+            room = Room(name=name, room_type=room_type, capacity=capacity,
+                        equipment_count=equipment_count)
+            db.session.add(room)
+            existing_by_key[name.casefold()] = room
             created += 1
     db.session.commit()
     return {"created": created, "updated": updated}, errors

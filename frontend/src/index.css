@@ -173,3 +173,14 @@
     scrollbar-width: none;
   }
 }
+
+/* Email-verified celebration */
+@keyframes confetti {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0deg); }
+  15% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx, 0), 90px) rotate(260deg); }
+}
+@keyframes pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}

@@ -263,27 +263,35 @@ def find_hierarchy_overlaps(labgroup_periods: Dict[int, Set[Tuple[str, int]]],
 
 
 # --------------------------------- consecutive teaching (H12, faculty side)
-def max_run_length(occupied_periods: Iterable[int]) -> int:
-    """Longest run of consecutive ints in `occupied_periods` (0 when empty)."""
+def max_run_length(occupied_periods: Iterable[int],
+                   break_after: Optional[int] = None) -> int:
+    """Longest run of consecutive ints in `occupied_periods` (0 when empty).
+
+    With ``break_after=N`` the lunch break between periods N-1 and N resets
+    the run: teaching right before and right after lunch is not "in a row".
+    """
     occ = sorted(set(occupied_periods))
     best = run = 0
     prev = None
+    brk = break_after if break_after and break_after > 0 else None
     for p in occ:
-        run = run + 1 if prev is not None and p == prev + 1 else 1
+        contiguous = prev is not None and p == prev + 1 and not (brk is not None and p == brk)
+        run = run + 1 if contiguous else 1
         best = max(best, run)
         prev = p
     return best
 
 
 def check_faculty_consecutive(occupied_periods: Iterable[int], max_consecutive: Optional[int],
-                              faculty_id=None, day: str = "?") -> RuleResult:
+                              faculty_id=None, day: str = "?",
+                              break_after: Optional[int] = None) -> RuleResult:
     """H12: a faculty member's longest same-day teaching run must stay within
     `max_consecutive`. A falsy limit disables the rule (mirrors the solver,
     whose window sum `<= max_consecutive` over binary occupancy is equivalent
     to longest-run `<= max_consecutive`)."""
     if not max_consecutive or max_consecutive <= 0:
         return _pass()
-    run = max_run_length(occupied_periods)
+    run = max_run_length(occupied_periods, break_after)
     if run > max_consecutive:
         return _fail(
             "FACULTY_CONSECUTIVE",

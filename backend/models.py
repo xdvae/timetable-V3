@@ -430,6 +430,9 @@ class SolverRun(db.Model):
     )
     finished_at = db.Column(db.DateTime(timezone=True), nullable=True)
     error_message = db.Column(db.Text, nullable=True)
+    # JSON outcome of a background run (success summary, or the structured
+    # failure payload with per-problem explanations) for /schedule/status.
+    result_json = db.Column(db.Text, nullable=True)
 
 
 def init_db(app):

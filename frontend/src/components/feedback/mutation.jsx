@@ -67,6 +67,9 @@ export function FailureList({ failures, title }) {
                 <p className="font-medium">{labelFor(failure?.code)}</p>
                 {message ? <p>{message}</p> : null}
                 {context ? <p className="text-xs opacity-80">{context}</p> : null}
+                {typeof failure?.details?.fix === "string" && failure.details.fix ? (
+                  <p className="mt-0.5 text-xs font-medium">How to fix: {safeMessage(failure.details.fix, "")}</p>
+                ) : null}
               </li>
             );
           })}

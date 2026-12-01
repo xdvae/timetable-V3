@@ -513,7 +513,8 @@ def audit_snapshot(snap):
         for (fid, day), occupied in sorted(fac_day_periods.items(),
                                            key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
             res = rules.check_faculty_consecutive(occupied, max_consec,
-                                                  faculty_id=fid, day=day)
+                                                  faculty_id=fid, day=day,
+                                                  break_after=break_after)
             if not res.ok:
                 problems.append(f"CONSECUTIVE-TEACHING VIOLATION: {res.message}")
 

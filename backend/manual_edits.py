@@ -385,7 +385,8 @@ def validate_move_candidate(db, scheduled_class_id, *, day, start_period,
         occupied.update(rules.covers(start_period, sc.length))
         res = rules.check_faculty_consecutive(
             occupied, snap.max_consecutive,
-            faculty_id=info.get("faculty_id"), day=day)
+            faculty_id=info.get("faculty_id"), day=day,
+            break_after=snap.break_after)
         if not res.ok:
             details = dict(res.details)
             details.update({"scheduled_class_id": scheduled_class_id,

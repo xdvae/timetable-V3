@@ -7,6 +7,11 @@ into one canonical form: <digits> or <digits>-<LETTER>, e.g. "503-B" or
 "301". Any of the equivalent spellings above normalize to the same
 string, and the DB has a uniqueness constraint on Room.name so a true
 duplicate is rejected outright rather than silently re-created.
+
+Descriptive names ("Room 101", "CS Lab 1", "Seminar Hall") are accepted
+too: they are tidied (trimmed, single spaces, capitalised words) so
+"cs  lab 1" and "CS Lab 1" are the same room, and only control characters
+or absurd lengths are rejected.
 """
 import re
 
@@ -25,11 +30,7 @@ def normalize_room_name(raw):
         raise RoomNameError("Room name cannot be empty.")
     m = _ROOM_RE.fullmatch(raw.upper())
     if not m:
-        raise RoomNameError(
-            f"'{raw}' isn't a valid room name. Use a room number with an "
-            f"optional single block letter, e.g. '503 B' or '301' — "
-            f"nothing else is accepted."
-        )
+        return _normalize_descriptive_name(raw)
     prefix, number, suffix = m.groups()
     if prefix and suffix:
         raise RoomNameError(
@@ -38,3 +39,23 @@ def normalize_room_name(raw):
         )
     letter = prefix or suffix
     return f"{number}-{letter}" if letter else number
+
+
+_ALLOWED_DESCRIPTIVE = re.compile(r"^[\w .,&()/#'+\-]+$", re.UNICODE)
+
+
+def _normalize_descriptive_name(raw):
+    name = " ".join(raw.split())
+    if len(name) > 80:
+        raise RoomNameError(f"Room name '{name[:40]}…' is too long (max 80 characters).")
+    if not _ALLOWED_DESCRIPTIVE.fullmatch(name):
+        raise RoomNameError(
+            f"'{name}' contains characters that aren't allowed in a room name. "
+            f"Use letters, numbers, spaces and - . , & ( ) / # only.")
+    # Canonical casing so "cs lab 1" == "CS Lab 1": keep acronyms/upper words,
+    # capitalise lowercase words.
+    words = []
+    for w in name.split(" "):
+        words.append(w if any(c.isupper() for c in w) or any(c.isdigit() for c in w)
+                     else w[:1].upper() + w[1:])
+    return " ".join(words)

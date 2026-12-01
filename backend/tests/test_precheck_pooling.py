@@ -1,0 +1,119 @@
+"""Feasibility pre-check, lunch-break consecutive reset, room pooling, room names."""
+import unittest
+from types import SimpleNamespace as NS
+
+from backend.schedule_rules import check_faculty_consecutive, max_run_length
+from backend.solver import precheck as pc
+from backend.solver.runner import run_scheduler
+from backend.validators import RoomNameError, normalize_room_name
+
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+
+def _sess(fid, gkey, length, stype="theory", size=30, parent=None):
+    return {"assignment_id": 1, "faculty_id": fid, "subject_id": 1,
+            "session_type": stype, "group_key": gkey, "group_label": gkey,
+            "group_size": size, "parent_section_key": parent,
+            "length": length, "seq": 0}
+
+
+def _room(i, rtype="theory", cap=60, eq=None, name=None):
+    return NS(id=i, name=name or f"R{i}", room_type=rtype, capacity=cap,
+              equipment_count=eq)
+
+
+class TestBreakResetsConsecutive(unittest.TestCase):
+    def test_run_resets_at_break(self):
+        # periods 1,2 | lunch | 3,4 — not four in a row
+        self.assertEqual(max_run_length({1, 2, 3, 4}), 4)
+        self.assertEqual(max_run_length({1, 2, 3, 4}, break_after=3), 2)
+        self.assertTrue(check_faculty_consecutive({1, 2, 3, 4}, 3, break_after=3).ok)
+        self.assertFalse(check_faculty_consecutive({3, 4, 5, 6}, 3, break_after=3).ok)
+
+
+class TestPrecheck(unittest.TestCase):
+    def test_lab_room_shortage(self):
+        labs = [_sess(i, f"labgroup:{i}", 2, "practical", 30, "section:1")
+                for i in range(1, 40)]  # 39 two-hour blocks
+        rooms = [_room(1, "lab", 40, 40)]  # 1 lab hosts 3 blocks/day*6 = 18
+        f = pc.check_rooms(labs, rooms, 6, 7, 3)
+        self.assertEqual(f[0]["code"], "ROOM_SHORTAGE")
+        self.assertIn("extra_rooms_needed", f[0]["details"])
+        self.assertEqual(f[0]["details"]["extra_rooms_needed"], 2)
+
+    def test_no_room_big_enough(self):
+        f = pc.check_rooms([_sess(1, "section:1", 1, size=200)],
+                           [_room(1, cap=60)], 6, 7, 3)
+        self.assertEqual(f[0]["code"], "NO_COMPATIBLE_ROOM")
+
+    def test_teacher_with_too_many_lab_blocks(self):
+        # max 3 in a row, break after 3 of 7 periods -> 2 lab blocks/day
+        sessions = [_sess(9, f"labgroup:{i}", 2, "practical", 20, "section:1")
+                    for i in range(13)]
+        f = pc.check_faculty(sessions, {}, {9: "Dr. X"}, DAYS, 7, 3, 3)
+        self.assertEqual(len(f), 1)
+        self.assertEqual(f[0]["code"], "FACULTY_OVERLOAD")
+        self.assertEqual(f[0]["details"]["max_blocks"], 12)
+        self.assertIn("Dr. X", f[0]["message"])
+
+    def test_teacher_at_exact_capacity_passes(self):
+        sessions = [_sess(9, f"labgroup:{i}", 2, "practical", 20, "section:1")
+                    for i in range(12)]
+        self.assertEqual(pc.check_faculty(sessions, {}, {}, DAYS, 7, 3, 3), [])
+
+    def test_unavailability_reduces_capacity(self):
+        unavail = {(d, p) for d in DAYS[1:] for p in range(7)}  # only Mon free
+        sessions = [_sess(9, "section:1", 1) for _ in range(7)]
+        f = pc.check_faculty(sessions, {9: unavail}, {}, DAYS, 7, 3, 3)
+        self.assertEqual(f[0]["code"], "FACULTY_OVERLOAD")
+
+    def test_feasible_data_has_no_problems(self):
+        sessions = [_sess(1, "section:1", 1) for _ in range(10)]
+        self.assertEqual(pc.run_precheck(sessions, [_room(1)], {}, {}, {},
+                                         DAYS, 7, 3, 3), [])
+
+
+class TestRoomPooling(unittest.TestCase):
+    def test_pooled_rooms_get_distinct_concrete_rooms(self):
+        # 3 sections need theory at the same time-heavy week; 3 identical rooms
+        assignments = []
+        for sid in (1, 2, 3):
+            assignments.append(NS(
+                id=sid, faculty_id=sid, subject_id=sid, session_type="theory",
+                section_id=sid, lab_group_id=None, periods_per_week=20,
+                block_length=1, specialization_id=None, lab_group=None,
+                group_size=lambda: 50, group_label=lambda sid=sid: f"S{sid}",
+                group_key=lambda sid=sid: f"section:{sid}"))
+        rooms = [_room(i, cap=60) for i in (10, 11, 12)]
+        status, placements, _ = run_scheduler(
+            assignments, rooms, {}, DAYS, 7, 3, 3, time_limit_seconds=20)
+        self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual(len(placements), 60)
+        seen = set()
+        for p in placements:
+            self.assertIn(p["room_id"], (10, 11, 12))
+            for q in range(p["start_period"], p["start_period"] + p["length"]):
+                key = (p["room_id"], p["day"], q)
+                self.assertNotIn(key, seen, "room double-booked after pooling")
+                seen.add(key)
+
+
+class TestRoomNames(unittest.TestCase):
+    def test_numbers_still_canonical(self):
+        self.assertEqual(normalize_room_name("503 b"), "503-B")
+        self.assertEqual(normalize_room_name("301"), "301")
+
+    def test_descriptive_names_accepted(self):
+        self.assertEqual(normalize_room_name("Room 101"), "Room 101")
+        self.assertEqual(normalize_room_name("  CS   Lab 1 "), "CS Lab 1")
+        self.assertEqual(normalize_room_name("seminar hall"), "Seminar Hall")
+
+    def test_garbage_rejected(self):
+        with self.assertRaises(RoomNameError):
+            normalize_room_name("<script>")
+        with self.assertRaises(RoomNameError):
+            normalize_room_name("x" * 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

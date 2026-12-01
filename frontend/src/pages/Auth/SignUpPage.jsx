@@ -61,7 +61,7 @@ export function SignUpPage() {
         password,
         options: {
           data: { full_name: trimmedName },
-          emailRedirectTo: `${window.location.origin}/login`,
+          emailRedirectTo: `${window.location.origin}/auth/confirmed`,
         },
       });
       if (sbErr) {
@@ -89,6 +89,7 @@ export function SignUpPage() {
       const { error: sbErr } = await supabase.auth.resend({
         type: "signup",
         email: email.trim(),
+        options: { emailRedirectTo: `${window.location.origin}/auth/confirmed` },
       });
       if (sbErr) {
         setResendMessage(sbErr.message || "Could not resend verification email.");
