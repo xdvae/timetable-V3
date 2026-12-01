@@ -34,7 +34,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                   break_after, max_consecutive, time_limit_seconds=30,
                   locked_placements=None, specialization_data=None,
                   preferred_theory_rooms=None, faculty_preferences=None,
-                  lunch_window=None):
+                  lunch_window=None, allow_unplaced=False):
     """Solve with identical rooms pooled, then assign concrete rooms.
 
     Rooms that are interchangeable for every rule (same type, capacity and
@@ -51,7 +51,8 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
             assignments, rooms, faculty_unavailable, days, num_periods,
             break_after, max_consecutive, time_limit_seconds,
             locked_placements, specialization_data, preferred_theory_rooms,
-            faculty_preferences, lunch_window=lunch_window)
+            faculty_preferences, lunch_window=lunch_window,
+            allow_unplaced=allow_unplaced)
     pinned = {p.get("room_id") for p in (locked_placements or [])}
     pinned |= {rid for rid in (preferred_theory_rooms or {}).values() if rid is not None}
     pools = {}
@@ -72,8 +73,9 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
         assignments, reps, faculty_unavailable, days, num_periods,
         break_after, max_consecutive, time_limit_seconds,
         locked_placements, specialization_data, preferred_theory_rooms,
-        faculty_preferences, room_capacity=capacity, lunch_window=lunch_window)
-    if status not in ("OPTIMAL", "FEASIBLE") or not placements:
+        faculty_preferences, room_capacity=capacity, lunch_window=lunch_window,
+        allow_unplaced=allow_unplaced)
+    if status not in ("OPTIMAL", "FEASIBLE", "PARTIAL") or not placements:
         return status, placements, message
     # Interval partitioning per (pool, day): earliest start first, first
     # room free for the whole block. Optimal for intervals on a line.
@@ -98,7 +100,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                     break_after, max_consecutive, time_limit_seconds,
                     locked_placements, specialization_data,
                     preferred_theory_rooms, faculty_preferences,
-                    lunch_window=lunch_window)
+                    lunch_window=lunch_window, allow_unplaced=allow_unplaced)
     return status, placements, message
 
 
@@ -106,7 +108,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                         break_after, max_consecutive, time_limit_seconds=30,
                         locked_placements=None, specialization_data=None,
                         preferred_theory_rooms=None, faculty_preferences=None,
-                        room_capacity=None, lunch_window=None):
+                        room_capacity=None, lunch_window=None,
+                        allow_unplaced=False):
     """
     faculty_unavailable: dict faculty_id -> set of "day:period" strings
     locked_placements: optional list of fixed dicts, each with
@@ -402,6 +405,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                         f"({sess['session_type']}, {sess['group_size']} students). "
                         f"Add a {'lab' if sess['session_type']=='practical' else 'theory'} "
                         f"room with enough capacity.")
+            if allow_unplaced:
+                continue
             return "INFEASIBLE", [], (
                 f"No compatible room exists for '{sess['group_label']}' "
                 f"({sess['session_type']}, {sess['group_size']} students). "
@@ -409,6 +414,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                 f"room with enough capacity."
             )
         starts = valid_starts(sess["length"], num_periods, break_after)
+        if not starts and allow_unplaced and not is_spec_idx[s_idx]:
+            continue
         if not starts:
             return "INFEASIBLE", [], (
                 f"Session length {sess['length']} for '{sess['group_label']}' "
@@ -467,7 +474,7 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         locked_group, locked_theory, locked_ids,
         cohort_order, spec_section_union,
         _locked_infeasible, room_capacity=room_capacity,
-        lunch_window=lunch_window,
+        lunch_window=lunch_window, allow_unplaced=allow_unplaced,
     )
     if err is not None:
         return err
@@ -475,6 +482,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
     build_objective(
         model, sessions, session_options, x, rooms, days,
         num_periods, preferred_theory_rooms, faculty_preferences,
+        unplaced_ok=([i for i in range(len(sessions)) if not is_spec_idx[i]]
+                     if allow_unplaced else None),
     )
 
     # Warm start: a fast greedy timetable as a solution hint, so CP-SAT
@@ -563,6 +572,23 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                 break
 
     status_str = "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE"
+    if allow_unplaced:
+        placed_by_assignment = {}
+        for pl in placements:
+            placed_by_assignment[pl["assignment_id"]] = (
+                placed_by_assignment.get(pl["assignment_id"], 0) + pl["length"])
+        demand = {}
+        for i, sess in enumerate(sessions):
+            if is_spec_idx[i]:
+                continue
+            demand[sess["assignment_id"]] = demand.get(sess["assignment_id"], 0) + sess["length"]
+        unplaced = [{"assignment_id": aid, "missing_periods": need - placed_by_assignment.get(aid, 0),
+                     "required_periods": need}
+                    for aid, need in demand.items()
+                    if need - placed_by_assignment.get(aid, 0) > 0]
+        if unplaced:
+            return "PARTIAL", placements, {"unplaced": unplaced,
+                                           "proven_best": status == cp_model.OPTIMAL}
     return status_str, placements, None
 
 

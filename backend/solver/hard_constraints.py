@@ -13,9 +13,11 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                            locked_grp, locked_theory, locked_ids,
                            cohort_order, spec_section_union,
                            _locked_infeasible, room_capacity=None,
-                           lunch_window=None):
+                           lunch_window=None, allow_unplaced=False):
     for s_idx, sess in enumerate(sessions):
         opts = session_options[s_idx]
+        if not opts and allow_unplaced and not is_spec_idx[s_idx]:
+            continue  # best-effort: reported as unplaced
         if not opts:
             if is_spec_idx[s_idx]:
                 msg = (f"SPECIALIZATION_OVERLAP: specialization "
@@ -33,7 +35,12 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
             return "INFEASIBLE", [], msg
         # H1 (schedule_rules.check_session_coverage is the logical counterpart):
         # every session is placed exactly once.
-        model.Add(sum(x[(s_idx, d, st, r)] for (d, st, r) in opts) == 1)
+        if allow_unplaced and not is_spec_idx[s_idx]:
+            # Best-effort: placed at most once; leaving it out is heavily
+            # penalised in the objective (see build_objective).
+            model.Add(sum(x[(s_idx, d, st, r)] for (d, st, r) in opts) <= 1)
+        else:
+            model.Add(sum(x[(s_idx, d, st, r)] for (d, st, r) in opts) == 1)
 
     # ---- Resource occupancy expressions per (resource, day, period) ----
     def build_occupancy(key_func):

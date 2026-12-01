@@ -177,3 +177,31 @@ class TestFlexibleLunch(unittest.TestCase):
                                    group_size=30, faculty_id=5, day="Mon",
                                    start_period=5, length=1, room_id=1)
         self.assertEqual(ok, [])
+
+
+class TestBestEffort(unittest.TestCase):
+    def test_overfull_week_places_what_fits_and_reports_the_rest(self):
+        # one teacher, 12 periods of demand, but only one 7-period day
+        a = NS(id=1, faculty_id=1, subject_id=1, session_type="theory",
+               section_id=1, lab_group_id=None, periods_per_week=12,
+               block_length=1, specialization_id=None, lab_group=None,
+               group_size=lambda: 30, group_label=lambda: "S1",
+               group_key=lambda: "section:1")
+        status, placements, info = run_scheduler(
+            [a], [_room(1)], {}, ["Mon"], 7, None, None,
+            time_limit_seconds=10, allow_unplaced=True)
+        self.assertEqual(status, "PARTIAL")
+        self.assertEqual(len(placements), 5)  # max 2 theory in a row -> 5/day
+        self.assertEqual(info["unplaced"][0]["missing_periods"], 7)
+
+    def test_best_effort_places_everything_when_it_fits(self):
+        a = NS(id=1, faculty_id=1, subject_id=1, session_type="theory",
+               section_id=1, lab_group_id=None, periods_per_week=4,
+               block_length=1, specialization_id=None, lab_group=None,
+               group_size=lambda: 30, group_label=lambda: "S1",
+               group_key=lambda: "section:1")
+        status, placements, _ = run_scheduler(
+            [a], [_room(1)], {}, DAYS, 7, None, None,
+            time_limit_seconds=10, allow_unplaced=True)
+        self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual(len(placements), 4)

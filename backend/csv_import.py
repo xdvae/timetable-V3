@@ -107,7 +107,26 @@ def import_workload_csv(file_storage, cfg, commit=True):
     required = ["program", "year_label", "section", "total_students", "faculty_name",
                 "subject_code", "subject_name", "session_type", "periods_per_week", "block_length"]
 
-    for i, row in enumerate(reader, start=2):
+    rows = list(reader)
+    # Practical hours in a faculty load sheet are the teacher's TOTAL contact
+    # hours for that section (the sheet's per-teacher subtotals add them up
+    # that way), e.g. "Lab, 4 hrs" for a 62-student section = two lab groups
+    # x one 2-hour block each. Pre-scan so a section gets no more lab groups
+    # than its smallest practical can feed one block each.
+    min_blocks_by_section = {}
+    for row in rows:
+        try:
+            if (row.get("session_type") or "").strip().lower() != "practical":
+                continue
+            ppw = int(row["periods_per_week"])
+            bl = max(1, int(row["block_length"]))
+            key = (row["program"].strip(), row["year_label"].strip(), row["section"].strip())
+        except (KeyError, ValueError, AttributeError, TypeError):
+            continue
+        blocks = max(1, ppw // bl)
+        min_blocks_by_section[key] = min(blocks, min_blocks_by_section.get(key, blocks))
+
+    for i, row in enumerate(rows, start=2):
         missing = [c for c in required if c not in row or row[c] is None or row[c].strip() == ""]
         if missing:
             errors.append(f"Row {i}: missing/empty column(s): {', '.join(missing)}")
@@ -175,6 +194,9 @@ def import_workload_csv(file_storage, cfg, commit=True):
                 lab_groups_by_section[sec.id] = existing_groups
             else:
                 n_groups = max(1, math.ceil(sec.student_count / cfg.max_lab_group_size))
+                cap = min_blocks_by_section.get((program_name, year_label, section_name))
+                if cap:
+                    n_groups = max(1, min(n_groups, cap))
                 sizes = _split_evenly(sec.student_count, n_groups)
                 groups = []
                 for gi, size in enumerate(sizes, start=1):
@@ -220,14 +242,30 @@ def import_workload_csv(file_storage, cfg, commit=True):
                 ))
                 counts["assignments"] += 1
         else:
-            for lg in lab_groups_by_section[sec.id]:
+            # Split the section's lab hours across its lab groups in whole
+            # blocks (any odd remainder goes to the first group).
+            groups = lab_groups_by_section[sec.id]
+            blocks = periods_per_week // block_length
+            remainder = periods_per_week - blocks * block_length
+            share = []
+            for gi in range(len(groups)):
+                b = blocks // len(groups) + (1 if gi < blocks % len(groups) else 0)
+                share.append(b * block_length + (remainder if gi == 0 else 0))
+            if blocks < len(groups):
+                # Fewer blocks than groups (rare: groups were made for a
+                # bigger practical): every group still gets its lab.
+                share = [periods_per_week] * len(groups)
+            for lg, ppw in zip(groups, share):
+                if ppw <= 0:
+                    continue
                 exists = TeachingAssignment.query.filter_by(
                     faculty_id=fac.id, subject_id=subj.id, session_type="practical", lab_group_id=lg.id
                 ).first()
                 if not exists:
                     db.session.add(TeachingAssignment(
                         faculty_id=fac.id, subject_id=subj.id, session_type="practical",
-                        lab_group_id=lg.id, periods_per_week=periods_per_week, block_length=block_length,
+                        lab_group_id=lg.id, periods_per_week=ppw,
+                        block_length=min(block_length, ppw),
                     ))
                     counts["assignments"] += 1
 

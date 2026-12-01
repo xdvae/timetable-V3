@@ -123,7 +123,8 @@ def placement_objective_cost(session, day, start, room_id, time_scale,
 
 
 def build_objective(model, sessions, session_options, x, rooms, days,
-                    num_periods, preferred_theory_rooms, faculty_preferences):
+                    num_periods, preferred_theory_rooms, faculty_preferences,
+                    unplaced_ok=None):
     preferred_map = normalize_preferred_rooms(preferred_theory_rooms, rooms)
     faculty_map = normalize_faculty_preferences(
         faculty_preferences, days, num_periods)
@@ -135,4 +136,16 @@ def build_objective(model, sessions, session_options, x, rooms, days,
                 placement_objective_cost(sess, d, start, r, time_scale,
                                          preferred_map, faculty_map)
                 * x[(s_idx, d, start, r)])
+    if unplaced_ok:
+        # Best-effort mode: leaving a session out costs more than the worst
+        # possible placement of it (all secondary terms included), so the
+        # optimum always places as many periods as physically fit, and only
+        # then optimises compactness/preferences.
+        worst = (num_periods + 1) * time_scale + 4
+        for s_idx in unplaced_ok:
+            sess = sessions[s_idx]
+            penalty = worst * max(1, sess["length"]) * 4
+            placed = sum(x[(s_idx, d, st, r)] for (d, st, r) in session_options[s_idx])
+            objective_terms.append(penalty - penalty * placed if session_options[s_idx]
+                                   else penalty)
     model.Minimize(sum(objective_terms))

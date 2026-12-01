@@ -96,12 +96,16 @@ function GeneratePanel({ onGenerated }) {
       const stored = run?.result && typeof run.result === "object" ? run.result : null;
       if (run?.status === "completed") {
         const data = {
+          ...(stored || {}),
           message: stored?.message || "Timetable generated.",
           status: stored?.status || "COMPLETED",
           placements: stored?.placements,
         };
         setResult({ ok: true, data });
-        if (mine) toast.success(data.message, { title: "Schedule generated" });
+        if (mine) {
+          if (data.partial) toast.warning(data.message, { title: "Timetable generated (partly)" });
+          else toast.success(data.message, { title: "Schedule generated" });
+        }
         onGenerated();
         emitOnSuccess({ ok: true, data }, GENERATION_DOMAINS);
       } else if (run?.status === "failed") {
@@ -262,7 +266,7 @@ function GeneratePanel({ onGenerated }) {
           }
         />
       ) : null}
-      {result?.ok ? (
+      {result?.ok && !result.data?.partial ? (
         <Alert variant="success">
           <CircleCheck aria-hidden="true" />
           <AlertTitle>Schedule generated</AlertTitle>
@@ -273,6 +277,33 @@ function GeneratePanel({ onGenerated }) {
             </p>
           </AlertDescription>
         </Alert>
+      ) : null}
+      {result?.ok && result.data?.partial ? (
+        <div className="space-y-3">
+          <Alert variant="warning">
+            <TriangleAlert aria-hidden="true" />
+            <AlertTitle>Timetable generated — some classes didn't fit</AlertTitle>
+            <AlertDescription>
+              <p>{safeMessage(result.data.message, "")}</p>
+              {result.data.total_periods ? (
+                <div className="mt-2">
+                  <div className="h-2 w-full max-w-md overflow-hidden rounded-full bg-amber-100" aria-hidden="true">
+                    <div
+                      className="h-full rounded-full bg-amber-500"
+                      style={{ width: `${Math.round((100 * result.data.placed_periods) / result.data.total_periods)}%` }}
+                    />
+                  </div>
+                  <p className="mt-1 text-xs tabular-nums">
+                    {Math.round((100 * result.data.placed_periods) / result.data.total_periods)}% of teaching hours placed
+                  </p>
+                </div>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+          {Array.isArray(result.data.failures) && result.data.failures.length > 0 ? (
+            <FailureList failures={result.data.failures} title="What couldn't be scheduled, and why" />
+          ) : null}
+        </div>
       ) : null}
       {result && !result.ok ? (
         <Alert variant="destructive">

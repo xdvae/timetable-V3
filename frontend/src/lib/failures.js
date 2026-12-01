@@ -38,6 +38,7 @@ export function getFailures(error) {
 
 /** Short human-readable label per known backend rule code. */
 export const FAILURE_LABELS = {
+  NOT_PLACED: "Not placed",
   ROOM_SHORTAGE: "Not enough rooms",
   NO_COMPATIBLE_ROOM: "No room big enough",
   FACULTY_OVERLOAD: "Teacher overbooked",

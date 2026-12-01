@@ -63,3 +63,24 @@ class TestDataReset(Errors6QBase):
         r = self._post_file("/api/import/rooms", ROOMS, "replace")
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         self.assertEqual(sorted(x.name for x in self.m.Room.query.all()), ["CS Lab 1", "Room 9"])
+
+
+class TestLabHoursSplit(Errors6QBase):
+    def test_section_lab_hours_are_split_across_groups(self):
+        csv_text = (
+            "program,year_label,section,total_students,faculty_name,subject_code,"
+            "subject_name,session_type,periods_per_week,block_length\n"
+            "BTech,Sem 4,A,62,Dr Lab,L1,DB Lab,practical,4,2\n"
+            "BTech,Sem 4,A,62,Dr Lab,L2,Net Lab,practical,4,2\n"
+            "BTech,Sem 2,D,27,Dr Lab,L3,Web Lab,practical,2,2\n"
+        )
+        r = self.client.post("/api/import/workload",
+                             data={"mode": "replace", "file": (io.BytesIO(csv_text.encode()), "w.csv")},
+                             content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        rows = self.m.TeachingAssignment.query.all()
+        # teacher total equals the sheet: 4 + 4 + 2 contact hours
+        self.assertEqual(sum(a.periods_per_week for a in rows), 10)
+        # 62 students -> 2 lab groups, each gets one 2-hour block per lab
+        self.assertTrue(all(a.periods_per_week == 2 for a in rows))
+        self.assertEqual(self.m.LabGroup.query.count(), 3)

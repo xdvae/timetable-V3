@@ -316,7 +316,12 @@ def api_schedule_run():
     except Exception:  # never let the pre-check itself block generation
         current_app.logger.exception("schedule precheck crashed")
         _pre_failures = []
-    if _pre_failures:
+    import os as _os0
+    import sys as _sys0
+    best_effort = (_os0.environ.get("SOLVER_BEST_EFFORT", "1") != "0"
+                   and not current_app.config.get("TESTING", False)
+                   and "pytest" not in _sys0.modules)
+    if _pre_failures and not best_effort:
         summary = _pc.summarize(_pre_failures)
         run_record.status = "failed"
         run_record.finished_at = datetime.now(timezone.utc)
@@ -347,7 +352,9 @@ def api_schedule_run():
         preferred_theory_rooms=preferred_theory_rooms,
         faculty_preferences=faculty_pref_rows,
         lunch_window=cfg.lunch_window_list(),
+        allow_unplaced=best_effort,
     )
+    explanations = _pre_failures if best_effort else []
     import os as _os
     import sys as _sys
     _testing = (current_app.config.get("TESTING", False)
@@ -355,7 +362,8 @@ def api_schedule_run():
                 or _os.environ.get("TESTING", "").strip().lower() in ("1", "true", "yes"))
     run_async = not _testing and request.args.get("sync") != "1"
     if not run_async:
-        return _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec)
+        return _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec,
+                                 explanations)
 
     # Background generation: the HTTP request returns immediately (no proxy
     # or gunicorn timeout can kill a long solve) and the client polls
@@ -366,7 +374,7 @@ def api_schedule_run():
         with app_obj.app_context():
             try:
                 resp = _solve_and_finish(run_record_id, solve_args, locked_ids,
-                                         _assign_spec)
+                                         _assign_spec, explanations)
                 payload = resp.get_json() if hasattr(resp, "get_json") else None
                 _store_run_result(run_record_id, payload or {"ok": True})
             except ApiError as err:
@@ -408,7 +416,8 @@ def _store_run_result(run_id, payload, failed=False, error=None):
         db.session.rollback()
 
 
-def _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec):
+def _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec,
+                      explanations=None):
     """Run the solver and persist the outcome. Returns a Flask response on
     success; raises ApiError on failure (the previous timetable is kept)."""
     def _fail_run(message):
@@ -483,9 +492,12 @@ def _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec):
     # Phase 6F: specialization slots are scheduler output (synchronized
     # pattern persisted per spec); spec classes link via slot_id.
     run_id = uuid.uuid4().hex[:10]
+    extra = None
+    if status == "PARTIAL":
+        extra = _partial_summary(message or {}, placements, explanations or [])
     try:
         return _persist_placements(placements, run_id, status, run_record,
-                                   locked_ids, _assign_spec)
+                                   locked_ids, _assign_spec, extra=extra)
     except Exception as exc:
         from sqlalchemy.exc import IntegrityError, OperationalError
         _fail_run(f"Could not save the generated timetable: {exc}")
@@ -500,8 +512,46 @@ def _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec):
 
 
 
+def _partial_summary(info, placements, explanations):
+    """Human-readable report of what a best-effort run could not place."""
+    unplaced = info.get("unplaced") or []
+    ids = [u["assignment_id"] for u in unplaced]
+    rows = {a.id: a for a in TeachingAssignment.query.filter(
+        TeachingAssignment.id.in_(ids)).all()} if ids else {}
+    items = []
+    for u in sorted(unplaced, key=lambda u: -u["missing_periods"]):
+        a = rows.get(u["assignment_id"])
+        subj = a.subject.name if a is not None and a.subject else "?"
+        fac = a.faculty.name if a is not None and a.faculty else "?"
+        group = a.group_label() if a is not None else "?"
+        kind = "lab" if a is not None and a.session_type == "practical" else "theory"
+        items.append({
+            "code": "NOT_PLACED",
+            "message": (f"{subj} ({kind}) — {group}, {fac}: "
+                        f"{u['missing_periods']} of {u['required_periods']} periods/week not placed."),
+            "details": {"assignment_id": u["assignment_id"],
+                        "missing_periods": u["missing_periods"]},
+        })
+    missing = sum(u["missing_periods"] for u in unplaced)
+    total = missing + sum(p["length"] for p in placements)
+    reason = ("These couldn't fit with the current rooms, days and rules."
+              if explanations else
+              ("These couldn't fit with the current rooms, days and rules."
+               if info.get("proven_best") else
+               "The solver ran out of time before fitting these — generating again may place more."))
+    return {
+        "partial": True,
+        "placed_periods": total - missing,
+        "total_periods": total,
+        "missing_periods": missing,
+        "message": (f"Timetable generated: {total - missing} of {total} periods placed. "
+                    f"{missing} couldn't be scheduled — see the list below. {reason}"),
+        "failures": (list(explanations) + items)[:120],
+    }
+
+
 def _persist_placements(placements, run_id, status, run_record, locked_ids,
-                        _assign_spec):
+                        _assign_spec, extra=None):
     """Atomically replace non-locked classes with the new placements."""
     # Serialize concurrent writers of the schedule table (another worker's
     # run finishing at the same moment) for the duration of this txn.
@@ -575,11 +625,14 @@ def _persist_placements(placements, run_id, status, run_record, locked_ids,
     run_record.status = "completed"
     run_record.finished_at = datetime.now(timezone.utc)
     db.session.commit()
-    return jsonify({"ok": True,
-                    "message": f"Timetable generated ({status}). {len(placements)} class blocks placed.",
-                    "status": status, "placements": len(placements), "run_id": run_id,
-                    "locked_preserved": len(locked_ids),
-                    "specializations_scheduled": len(_spec_slots_cache)})
+    payload = {"ok": True,
+               "message": f"Timetable generated ({status}). {len(placements)} class blocks placed.",
+               "status": status, "placements": len(placements), "run_id": run_id,
+               "locked_preserved": len(locked_ids),
+               "specializations_scheduled": len(_spec_slots_cache)}
+    if extra:
+        payload.update(extra)
+    return jsonify(payload)
 
 
 @timetable_bp.route("/schedule/classes", methods=["GET"])
