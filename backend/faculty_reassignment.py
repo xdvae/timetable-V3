@@ -547,6 +547,11 @@ def reassign_faculty(db, assignment_id, new_faculty_id,
     failure rolls back leaving the database byte-identical.
     Returns (TeachingAssignment, ReassignmentValidationResult).
     """
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.helpers import StaleVersionError, bump_version_and_audit, verify_expected_version
     from backend.models import TeachingAssignment
     existing = TeachingAssignment.query.get(assignment_id)

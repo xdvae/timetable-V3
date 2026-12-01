@@ -1,8 +1,14 @@
 {
   "rewrites": [
+    { "source": "/api/:path*", "destination": "https://timetable-v3.onrender.com/api/:path*" },
+    { "source": "/export/:path*", "destination": "https://timetable-v3.onrender.com/export/:path*" },
+    { "source": "/import/sample/:path*", "destination": "https://timetable-v3.onrender.com/import/sample/:path*" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "headers": [
     {
-      "source": "/(.*)",
-      "destination": "/index.html"
+      "source": "/assets/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
     }
   ]
 }

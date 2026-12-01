@@ -181,3 +181,58 @@ export const api = {
   patch: (path, body, opts) => request(path, { ...opts, method: "PATCH", body }),
   del: (path, opts) => request(path, { ...opts, method: "DELETE" }),
 };
+
+function filenameFromDisposition(header, fallback) {
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header || "");
+  if (!match) return fallback;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+/**
+ * Authenticated file download. Plain <a href> links cannot carry the
+ * Supabase Bearer token and, on split-origin deploys, would hit the SPA host
+ * instead of the API — so exports fetch the bytes here and hand the browser
+ * a blob. `mode: "open"` opens the file in a new tab (printable HTML).
+ */
+export async function downloadFile(path, { fallbackName = "download", mode = "save" } = {}) {
+  // Open the tab synchronously (inside the click) so popup blockers allow it.
+  const popup = mode === "open" && typeof window !== "undefined" ? window.open("", "_blank") : null;
+  try {
+    const headers = {};
+    const token = await getAccessToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    let response;
+    try {
+      response = await fetch(resolveApiUrl(path), { headers, credentials: "same-origin" });
+    } catch {
+      throw new ApiError("Could not reach the server. Check your connection and try again.");
+    }
+    if (!response.ok) {
+      const ct = response.headers.get("content-type") || "";
+      const data = ct.includes("application/json")
+        ? await response.json().catch(() => null)
+        : await response.text().catch(() => "");
+      throw new ApiError(errorMessage(data, response.status), { status: response.status });
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    if (popup) {
+      popup.location.href = url;
+    } else {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filenameFromDisposition(response.headers.get("content-disposition"), fallbackName);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (err) {
+    if (popup) popup.close();
+    throw err;
+  }
+}

@@ -1,4 +1,4 @@
-import { api } from "./client.js";
+import { api, downloadFile } from "./client.js";
 
 /**
  * CSV imports. The browser sets the multipart boundary itself — never set
@@ -23,4 +23,9 @@ export function importRoomsCsv(file) {
 
 export function importWorkloadCsv(file) {
   return uploadCsv("/api/import/workload", file);
+}
+
+/** Download a sample CSV template (`rooms` or `workload`). */
+export function downloadSample(kind) {
+  return downloadFile(`/import/sample/${kind}`, { fallbackName: `${kind}_sample.csv` });
 }

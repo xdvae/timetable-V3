@@ -122,3 +122,22 @@ def view_title(view, obj_id):
         obj = Room.query.get_or_404(obj_id)
         return f"Timetable — Room {obj.name}"
     abort(404)
+
+
+def advisory_xact_lock(name: str) -> None:
+    """Serialize a critical section across workers/instances (PostgreSQL).
+
+    Takes a transaction-scoped advisory lock keyed by ``name``; it is
+    released automatically at COMMIT/ROLLBACK, so it can never leak or
+    deadlock across requests. No-op on SQLite (tests/single process).
+    """
+    import zlib
+    from sqlalchemy import text
+    from backend.models import db
+    if db.engine.dialect.name != "postgresql":
+        return
+    key = zlib.crc32(name.encode("utf-8")) & 0x7FFFFFFF
+    db.session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key})
+    # Anything read before the lock may be stale now: force fresh reads so
+    # version checks and conflict validation see the latest committed rows.
+    db.session.expire_all()

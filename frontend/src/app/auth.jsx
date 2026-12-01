@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Navigate, useLocation } from "react-router";
+import { Navigate } from "react-router";
+import { LoaderCircle } from "lucide-react";
 
-import { login as apiLogin, logout as apiLogout, me as apiMe } from "@/services/api/auth.js";
+import { logout as apiLogout, me as apiMe } from "@/services/api/auth.js";
 import { ApiError } from "@/services/api/client.js";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase.js";
-import { Skeleton } from "@/components/ui/skeleton.jsx";
 import { AuthContext, useAuth } from "@/hooks/use-auth.js";
 
 function normalizeProfile(data) {
@@ -35,13 +35,16 @@ export function AuthProvider({ children }) {
       setUser(normalizeProfile(data));
       setAuthError("");
       setStatus("in");
-      return "in";
+      return { status: "in", error: "" };
     } catch (err) {
       if (err instanceof ApiError && err.isAuth) {
         setUser(null);
         setAuthError("");
         setStatus("out");
-        return "out";
+        return {
+          status: "out",
+          error: err.message || "Session verification failed. Please try again.",
+        };
       }
       if (err instanceof ApiError && err.isForbidden) {
         if (supabase) await supabase.auth.signOut().catch(() => {});
@@ -52,10 +55,14 @@ export function AuthProvider({ children }) {
             : err.message || "Your account is inactive or not authorized.";
         setAuthError(message);
         setStatus("out");
-        return "out";
+        return { status: "out", error: message };
       }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Session verification failed. Please try again.";
       setStatus("error");
-      return "error";
+      return { status: "error", error: message };
     }
   }, []);
 
@@ -63,18 +70,25 @@ export function AuthProvider({ children }) {
     let cancelled = false;
 
     async function init() {
-      if (isSupabaseConfigured()) {
-        const { data } = await supabase.auth.getSession();
-        if (cancelled) return;
-        if (!data?.session) {
+      if (!isSupabaseConfigured()) {
+        if (!cancelled) {
           setUser(null);
+          setAuthError(
+            "Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY."
+          );
           setStatus("out");
-          return;
         }
+        return;
       }
-      if (!cancelled) {
-        await hydrateFromBackend();
+
+      const { data, error } = await supabase.auth.getSession();
+      if (cancelled) return;
+      if (error || !data?.session) {
+        setUser(null);
+        setStatus("out");
+        return;
       }
+      await hydrateFromBackend();
     }
 
     init();
@@ -103,25 +117,23 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (identifier, password, next) => {
     setAuthError("");
-    if (isSupabaseConfigured()) {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: identifier,
-        password,
-      });
-      if (error) {
-        throw new Error(error.message || "Incorrect email or password.");
-      }
-      const outcome = await hydrateFromBackend();
-      if (outcome !== "in") {
-        throw new Error("This account has been deactivated. Contact an administrator.");
-      }
-      return { ok: true, redirect: next || "/" };
+    if (!isSupabaseConfigured()) {
+      throw new Error(
+        "Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY."
+      );
     }
-
-    const data = await apiLogin(identifier, password, next);
-    setUser(normalizeProfile(data));
-    setStatus("in");
-    return data;
+    const { error } = await supabase.auth.signInWithPassword({
+      email: identifier,
+      password,
+    });
+    if (error) {
+      throw new Error(error.message || "Incorrect email or password.");
+    }
+    const outcome = await hydrateFromBackend();
+    if (outcome.status !== "in") {
+      throw new Error(outcome.error || "Session verification failed. Please try again.");
+    }
+    return { ok: true, redirect: next || "/" };
   }, [hydrateFromBackend]);
 
   const logout = useCallback(async () => {
@@ -156,28 +168,30 @@ export function AuthProvider({ children }) {
 }
 
 /**
- * Route guard: signed-out users go to /login.
+ * Route guard: unauthenticated visitors are redirected to /login.
  */
 export function RequireAuth({ children }) {
   const { status } = useAuth();
-  const location = useLocation();
 
   if (status === "loading") {
     return (
-      <div className="flex min-h-svh items-center justify-center bg-paper p-6" aria-busy="true" aria-label="Loading">
-        <div className="w-full max-w-sm space-y-3">
-          <Skeleton className="h-8 w-2/3" />
-          <Skeleton className="h-4 w-full" />
-          <Skeleton className="h-4 w-5/6" />
-        </div>
+      <div
+        className="flex min-h-svh flex-col items-center justify-center bg-[#F8FAFC] p-6 text-slate-600"
+        aria-busy="true"
+        aria-label="Loading"
+      >
+        <LoaderCircle className="size-6 animate-spin text-[#0F172A]" aria-hidden="true" />
+        <p className="mt-3 text-xs font-medium tracking-wide text-slate-500">
+          Checking session…
+        </p>
       </div>
     );
   }
 
   if (status === "error") {
     return (
-      <div className="flex min-h-svh items-center justify-center bg-paper p-6">
-        <p className="max-w-sm text-center text-sm text-muted-foreground">
+      <div className="flex min-h-svh items-center justify-center bg-[#F8FAFC] p-6">
+        <p className="max-w-sm text-center text-sm text-slate-600">
           Could not reach the server. Check your connection and reload the page.
         </p>
       </div>
@@ -185,8 +199,7 @@ export function RequireAuth({ children }) {
   }
 
   if (status !== "in") {
-    const next = encodeURIComponent(location.pathname + location.search);
-    return <Navigate to={`/login?next=${next}`} replace />;
+    return <Navigate to="/login" replace />;
   }
 
   return children;

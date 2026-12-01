@@ -67,7 +67,7 @@ Copy `.env.example` to `.env` in the repository root. Never commit `.env` or sen
 | :--- | :--- | :--- |
 | `DATABASE_URL` | *(Required)* | Supabase PostgreSQL Session Pooler URI (`postgresql://...`) for both local dev and production. |
 | `SUPABASE_URL` | *(Required)* | Supabase project URL (`https://<project-ref>.supabase.co`). |
-| `SUPABASE_SERVICE_ROLE_KEY` | *(Required)* | Backend-only Supabase service-role key for JWT/user verification. |
+| `SUPABASE_SECRET_KEY` | *(Required)* | Backend-only Supabase secret key (`sb_secret_...`) for Admin API operations. |
 | `SECRET_KEY` | *(Generated on boot)* | Cryptographic key used to sign Flask sessions. **Must be fixed in production.** |
 | `INSTITUTION_NAME` | `UniSchedule Demo` | Institutional title displayed on dashboard and session headers. |
 

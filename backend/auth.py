@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from functools import wraps
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -73,7 +74,24 @@ def clear_jwks_cache():
 
 
 def verify_supabase_jwt(token: str) -> dict:
-    """Verify a Supabase access token using the project's public JWKS."""
+    """Verify a Supabase access token.
+
+    Projects on the new asymmetric signing keys (ES256/RS256) are verified
+    against the public JWKS. Projects still on the legacy shared secret sign
+    with HS256; those need ``SUPABASE_JWT_SECRET`` (Dashboard → Settings →
+    API → JWT secret). Without that fallback every request from such a
+    project was rejected with 401.
+    """
+    header = jwt.get_unverified_header(token)
+    alg = (header.get("alg") or "").upper()
+    leeway = 30  # tolerate small clock skew between Supabase and this host
+    if alg == "HS256":
+        secret = (os.environ.get("SUPABASE_JWT_SECRET") or "").strip()
+        if not secret:
+            raise jwt.InvalidTokenError(
+                "Token is HS256-signed but SUPABASE_JWT_SECRET is not configured.")
+        return jwt.decode(token, secret, algorithms=["HS256"],
+                          audience="authenticated", leeway=leeway)
     jwks_url = _jwks_url()
     jwk_client = _get_jwk_client(jwks_url)
     signing_key = jwk_client.get_signing_key_from_jwt(token)
@@ -82,14 +100,64 @@ def verify_supabase_jwt(token: str) -> dict:
         signing_key.key,
         algorithms=["ES256", "RS256", "EdDSA"],
         audience="authenticated",
+        leeway=leeway,
     )
 
 
+_ADMIN_EXISTS = False
+
+
+def current_app_testing() -> bool:
+    from flask import current_app
+    try:
+        return bool(current_app.config.get("TESTING", False))
+    except RuntimeError:
+        return False
+
+
+def _bootstrap_admin_emails() -> set:
+    raw = os.environ.get("BOOTSTRAP_ADMIN_EMAILS") or os.environ.get("ADMIN_EMAILS") or ""
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+
+def _maybe_bootstrap_admin(profile) -> None:
+    """Give a fresh install an administrator.
+
+    New sign-ups are provisioned as ``viewer`` (backend or the Supabase
+    trigger), so a brand-new deployment had no way to ever get an admin.
+    The first active user becomes admin when no active admin exists, and any
+    email listed in ``BOOTSTRAP_ADMIN_EMAILS`` is always promoted. The check
+    runs under a transaction-scoped advisory lock on PostgreSQL so two
+    simultaneous first sign-ins cannot both be promoted.
+    """
+    global _ADMIN_EXISTS
+    if profile.role == "admin" or not profile.is_active:
+        return
+    email = (profile.email or "").lower()
+    listed = email in _bootstrap_admin_emails()
+    if _ADMIN_EXISTS and not listed:
+        return  # fast path: no extra query for viewers once an admin exists
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("bootstrap-admin")
+    if not listed:
+        has_admin = db.session.query(UserProfile.id).filter(
+            UserProfile.role == "admin", UserProfile.is_active.is_(True)
+        ).first() is not None
+        if has_admin:
+            db.session.rollback()
+            if not current_app_testing():
+                _ADMIN_EXISTS = True
+            return
+    profile.role = "admin"
+    db.session.commit()
+
+
 def extract_bearer_token() -> str | None:
-    auth_header = request.headers.get("Authorization") or ""
-    if not auth_header.startswith("Bearer "):
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    parts = auth_header.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
         return None
-    token = auth_header[7:].strip()
+    token = parts[1].strip()
     return token or None
 
 
@@ -112,7 +180,12 @@ def resolve_authenticated_user():
     if token is not None:
         try:
             claims = verify_supabase_jwt(token)
-        except Exception:
+        except Exception as exc:
+            print(
+                f"[auth] JWT verification failed ({type(exc).__name__}): {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
             return error_contract.error_response(
                 code=error_contract.AUTH_REQUIRED,
                 message="Invalid or expired authentication token.",
@@ -138,7 +211,17 @@ def resolve_authenticated_user():
                 is_active=True,
             )
             db.session.add(profile)
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception:
+                # Concurrent first requests (or the Supabase signup trigger)
+                # inserted the same profile: use the existing row.
+                db.session.rollback()
+                profile = db.session.get(UserProfile, str(user_id))
+                if profile is None:
+                    raise
+        if profile.role != "admin" and profile.is_active:
+            _maybe_bootstrap_admin(profile)
         if not profile.is_active:
             return error_contract.error_response(
                 code=error_contract.ACCOUNT_DEACTIVATED,
@@ -156,7 +239,6 @@ def resolve_authenticated_user():
 
     # Fallback for legacy/test Flask-Login session cookies (AdminUser) in test mode only.
     from flask import current_app
-    import sys
     is_test_mode = (
         current_app.config.get("TESTING", False)
         or os.environ.get("TESTING", "").strip().lower() in ("1", "true", "yes")
@@ -211,12 +293,31 @@ def require_role(*allowed_roles):
     return decorator
 
 
+def _supabase_secret_key() -> str:
+    return (
+        os.getenv("SUPABASE_SECRET_KEY")
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        or ""
+    ).strip()
+
+
+def _supabase_admin_headers(admin_key: str, content_type: str | None = None) -> dict:
+    headers = {"apikey": admin_key}
+    if not admin_key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {admin_key}"
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
+
 def invite_supabase_user(email: str, full_name: str = "") -> dict:
-    """Invite a staff user via Supabase Admin API using SUPABASE_SERVICE_ROLE_KEY."""
+    """Invite a staff user via Supabase Admin API using SUPABASE_SECRET_KEY."""
     base = _supabase_url()
-    service_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
-    if not base or not service_key:
-        raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured.")
+    admin_key = _supabase_secret_key()
+    if not base or not admin_key:
+        raise RuntimeError(
+            "SUPABASE_URL and SUPABASE_SECRET_KEY must be configured."
+        )
 
     url = f"{base}/auth/v1/admin/invite"
     body = json.dumps({
@@ -227,11 +328,7 @@ def invite_supabase_user(email: str, full_name: str = "") -> dict:
         url,
         data=body,
         method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "apikey": service_key,
-            "Authorization": f"Bearer {service_key}",
-        },
+        headers=_supabase_admin_headers(admin_key, content_type="application/json"),
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -244,20 +341,17 @@ def invite_supabase_user(email: str, full_name: str = "") -> dict:
 def delete_supabase_user(user_id: str) -> None:
     """Delete a user from Supabase Auth via Admin API (treats 404 as already deleted)."""
     base = _supabase_url()
-    service_key = (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
-    if not base or not service_key:
+    admin_key = _supabase_secret_key()
+    if not base or not admin_key:
         raise RuntimeError(
-            "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured to delete users."
+            "SUPABASE_URL and SUPABASE_SECRET_KEY must be configured to delete users."
         )
 
     url = f"{base}/auth/v1/admin/users/{user_id}"
     req = urllib.request.Request(
         url,
         method="DELETE",
-        headers={
-            "apikey": service_key,
-            "Authorization": f"Bearer {service_key}",
-        },
+        headers=_supabase_admin_headers(admin_key),
     )
     try:
         with urllib.request.urlopen(req, timeout=15):

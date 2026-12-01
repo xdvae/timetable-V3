@@ -1,4 +1,4 @@
-import { api } from "./client.js";
+import { api, downloadFile } from "./client.js";
 
 /**
  * Timetable reads. Lane layout, conflict handling, and scheduling all stay
@@ -44,9 +44,24 @@ export function runScheduler() {
 }
 
 /**
- * Existing Jinja export endpoints (same-origin GETs, session cookie
- * applies — no new API involved). `fmt` is xlsx, csv, or html (print).
+ * Export endpoints. `fmt` is xlsx, csv, or html (print).
  */
 export function exportUrl(view, id, fmt) {
   return `/export/${view}/${id}/${fmt}`;
+}
+
+/** Download (xlsx/csv) or open (html) an export with the auth token attached. */
+export function downloadExport(view, id, fmt) {
+  return downloadFile(exportUrl(view, id, fmt), {
+    fallbackName: `timetable-${view}-${id}.${fmt}`,
+    mode: fmt === "html" ? "open" : "save",
+  });
+}
+
+/**
+ * Latest solver run + whether one is active (any admin, any tab).
+ * @returns {Promise<{active: boolean, run: null | {id: number, status: string, started_at: string|null, finished_at: string|null, error_message: string|null}}>}
+ */
+export function getScheduleStatus(opts) {
+  return api.get("/api/schedule/status", opts);
 }

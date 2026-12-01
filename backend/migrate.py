@@ -90,7 +90,27 @@ def _commit(conn):
     conn.commit()
 
 
+def _ensure_base_schema(conn):
+    """Create the base tables on an empty database.
+
+    The revisions are additive (ALTER/CREATE on top of the original schema),
+    so on a brand-new database they crashed with "relation enrollment does
+    not exist". Build the current model schema first; the idempotent
+    revisions then only add what is missing (indexes etc.).
+    """
+    if is_sqlite_conn(conn):
+        return
+    from backend.migrations.versions._helpers import existing_tables
+    if "config" in existing_tables(conn):
+        return
+    from backend.models import db
+    db.metadata.create_all(conn)
+    _commit(conn)
+    print("created base schema")
+
+
 def cmd_upgrade(conn):
+    _ensure_base_schema(conn)
     applied = applied_revisions(conn)
     did = 0
     for rev, mod in _load_revisions():

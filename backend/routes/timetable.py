@@ -118,6 +118,14 @@ def api_free_faculty():
 _SOLVER_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 
 
+def _solver_time_limit():
+    import os
+    try:
+        return max(5, min(90, int(os.environ.get("SOLVER_TIME_LIMIT", "30"))))
+    except ValueError:
+        return 30
+
+
 def _solver_run_json(run):
     return {
         "id": run.id,
@@ -145,7 +153,16 @@ def api_schedule_status():
 @require_role("admin")
 def api_schedule_run():
     # Acquire DB-backed solver lock to prevent concurrent runs across workers.
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=5)
+    # The advisory lock makes check-then-insert atomic: two admins clicking
+    # "Generate" at the same instant (even on different gunicorn workers or
+    # instances) can no longer both pass the "no active run" check. It is
+    # transaction-scoped, so the commit below releases it — it is never held
+    # during the solve and cannot deadlock.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("solver-run")
+    # A run whose worker died (OOM, deploy, gunicorn timeout) is reclaimed
+    # after 3 minutes instead of blocking generation for everyone.
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=3)
     active_run = SolverRun.query.filter(
         SolverRun.status.in_(["queued", "running"]),
     ).order_by(SolverRun.id.desc()).first()
@@ -243,7 +260,11 @@ def api_schedule_run():
             periods_per_week=a.periods_per_week,
             block_length=a.block_length,
             specialization_id=getattr(a, "specialization_id", None),
-            lab_group=SimpleNamespace(id=a.lab_group.id, name=a.lab_group.name, student_count=a.lab_group.student_count) if getattr(a, "lab_group", None) is not None else None,
+            lab_group=SimpleNamespace(
+                id=a.lab_group.id, name=a.lab_group.name,
+                student_count=a.lab_group.student_count,
+                section_id=a.lab_group.section_id,
+            ) if getattr(a, "lab_group", None) is not None else None,
             group_size=lambda _sz=sz: _sz,
             group_label=lambda _lbl=lbl: _lbl,
             group_key=lambda _key=key: _key,
@@ -260,6 +281,22 @@ def api_schedule_run():
 
     snap_assignments = [_snapshot_assignment(a) for a in assignments]
     snap_rooms = [_snapshot_room(r) for r in rooms]
+    _assign_spec = {a.id: getattr(a, "specialization_id", None)
+                    for a in snap_assignments}
+    # End the read transaction before the (long) solve so no connection sits
+    # "idle in transaction" holding locks for 30s.
+    db.session.commit()
+
+    def _fail_run(message):
+        db.session.rollback()
+        rec = db.session.get(SolverRun, run_record_id)
+        if rec is not None:
+            rec.status = "failed"
+            rec.finished_at = datetime.now(timezone.utc)
+            rec.error_message = (message or "failed")[:500]
+            db.session.commit()
+
+    run_record_id = run_record.id
 
     try:
         future = _SOLVER_EXECUTOR.submit(
@@ -267,7 +304,7 @@ def api_schedule_run():
             snap_assignments, snap_rooms, faculty_unavail, days, len(periods),
             cfg.break_after_periods if cfg.break_after_periods else None,
             cfg.max_consecutive_teaching,
-            time_limit_seconds=30,
+            time_limit_seconds=_solver_time_limit(),
             locked_placements=locked_placements,
             specialization_data=specialization_data,
             preferred_theory_rooms=preferred_theory_rooms,
@@ -275,11 +312,9 @@ def api_schedule_run():
         )
         status, placements, message = future.result()
     except Exception as exc:
-        run_record.status = "failed"
-        run_record.finished_at = datetime.now(timezone.utc)
-        run_record.error_message = str(exc)[:500]
-        db.session.commit()
+        _fail_run(str(exc))
         raise
+    run_record = db.session.get(SolverRun, run_record_id)
 
     if status in ("INFEASIBLE", "NO_SESSIONS", "UNKNOWN", "MODEL_INVALID"):
         run_record.status = "failed"
@@ -337,21 +372,38 @@ def api_schedule_run():
     # pattern persisted per spec); spec classes link via slot_id.
     run_id = uuid.uuid4().hex[:10]
     try:
-        db.session.query(ScheduledClass).filter(
-            ScheduledClass.is_locked.is_(False)).delete(synchronize_session=False)
-    except Exception:
-        # Pre-6C database without lock columns: legacy wipe-and-replace.
-        db.session.rollback()
-        ScheduledClass.query.delete()
+        return _persist_placements(placements, run_id, status, run_record,
+                                   locked_ids, _assign_spec)
+    except Exception as exc:
+        from sqlalchemy.exc import IntegrityError, OperationalError
+        _fail_run(f"Could not save the generated timetable: {exc}")
+        if isinstance(exc, (IntegrityError, OperationalError)):
+            raise ApiError(
+                "Data changed while the timetable was being generated "
+                "(for example an assignment or room was deleted). Nothing "
+                "was saved — please generate again.", 409,
+                code=error_contract.CONFLICT)
+        raise
+
+
+def _persist_placements(placements, run_id, status, run_record, locked_ids,
+                        _assign_spec):
+    """Atomically replace non-locked classes with the new placements."""
+    # Serialize concurrent writers of the schedule table (another worker's
+    # run finishing at the same moment) for the duration of this txn.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
+    # (The old "pre-6C" fallback rolled back — releasing the lock — and then
+    # wiped *locked* classes too on any transient error. Every supported
+    # schema has is_locked, so a failure here now aborts the save instead.)
+    db.session.query(ScheduledClass).filter(
+        ScheduledClass.is_locked.is_(False)).delete(synchronize_session=False)
     # Separate normal vs specialization placements (spec assignments carry
     # specialization_id; ScheduledClass stays the source of truth).
     try:
         from backend.models import SpecializationSlot
-        _assign_spec = {a.id: getattr(a, "specialization_id", None)
-                        for a in assignments}
     except Exception:
         SpecializationSlot = None
-        _assign_spec = {}
     _spec_slots_cache = {}  # (spec_id, day, start, length) -> slot_id
     for p in placements:
         spec_id = _assign_spec.get(p["assignment_id"])
@@ -380,26 +432,30 @@ def api_schedule_run():
             slot_id=slot_id))
     # Prune stale specialization slots no longer referenced by any class
     # (keeps the synchronized pattern exactly equal to the schedule).
+    # Savepoint: on PostgreSQL a failed statement poisons the whole
+    # transaction, so a pruning error must not take the new schedule with it.
+    db.session.flush()
     try:
-        if SpecializationSlot is not None:
-            live_slot_ids = set(_spec_slots_cache.values())
-            # Keep slots that still back a locked class (locked rows were
-            # preserved above and were not re-emitted in placements).
-            for sc in ScheduledClass.query.filter(
-                    ScheduledClass.slot_id.isnot(None)).all():
-                if sc.slot_id is not None:
-                    live_slot_ids.add(sc.slot_id)
-            if live_slot_ids:
-                SpecializationSlot.query.filter(
-                    ~SpecializationSlot.id.in_(live_slot_ids)).delete(
-                        synchronize_session=False)
-            else:
-                # No spec schedule at all: clear orphan slots only when no
-                # spec classes remain (never touch unscheduled config? slots
-                # ARE schedule output in 6F, so empty schedule clears them).
-                if ScheduledClass.query.filter(
-                        ScheduledClass.slot_id.isnot(None)).count() == 0:
-                    SpecializationSlot.query.delete()
+        with db.session.begin_nested():
+            if SpecializationSlot is not None:
+                live_slot_ids = set(_spec_slots_cache.values())
+                # Keep slots that still back a locked class (locked rows were
+                # preserved above and were not re-emitted in placements).
+                for sc in ScheduledClass.query.filter(
+                        ScheduledClass.slot_id.isnot(None)).all():
+                    if sc.slot_id is not None:
+                        live_slot_ids.add(sc.slot_id)
+                if live_slot_ids:
+                    SpecializationSlot.query.filter(
+                        ~SpecializationSlot.id.in_(live_slot_ids)).delete(
+                            synchronize_session=False)
+                else:
+                    # No spec schedule at all: clear orphan slots only when no
+                    # spec classes remain (never touch unscheduled config? slots
+                    # ARE schedule output in 6F, so empty schedule clears them).
+                    if ScheduledClass.query.filter(
+                            ScheduledClass.slot_id.isnot(None)).count() == 0:
+                        SpecializationSlot.query.delete()
     except Exception:
         pass
     run_record.status = "completed"

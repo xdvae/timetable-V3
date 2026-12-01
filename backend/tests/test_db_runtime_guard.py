@@ -43,3 +43,20 @@ class TestDatabaseRuntimeGuards(unittest.TestCase):
             with app.app_context():
                 db.session.remove()
                 db.engine.dispose()
+
+    def test_root_and_health_endpoints_return_200_without_auth(self):
+        app = create_app(testing=True, database_url="")
+        try:
+            client = app.test_client()
+            for path in ("/", "/health"):
+                resp = client.get(path)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(
+                    resp.get_json(),
+                    {"status": "ok", "service": "UniSchedule API"},
+                )
+        finally:
+            from backend.models import db
+            with app.app_context():
+                db.session.remove()
+                db.engine.dispose()

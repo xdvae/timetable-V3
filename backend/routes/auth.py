@@ -118,6 +118,12 @@ def api_change_password():
     current = data.get("current_password", "")
     new = data.get("new_password", "")
     confirm = data.get("confirm_password", "")
+    if not hasattr(current_user, "check_password"):
+        # Supabase-authenticated staff change their password through
+        # Supabase Auth on the client; there is no local password here.
+        raise ApiError("Passwords are managed by Supabase Auth. Use the "
+                       "Change Password page while signed in.", 400,
+                       code=error_contract.BAD_REQUEST)
     if not current_user.check_password(current):
         raise ApiError("Current password is incorrect.", 422,
                        {"current_password": "Current password is incorrect."})

@@ -13,6 +13,10 @@ export default defineConfig({
   plugins: [react()],
   define: {
     "import.meta.env.VITE_API_URL": JSON.stringify(""),
+    // Dummy project so the Supabase client exists in tests (auth flows spy
+    // on supabase.auth.*); no network calls are made.
+    "import.meta.env.VITE_SUPABASE_URL": JSON.stringify("https://test-project.supabase.co"),
+    "import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY": JSON.stringify("sb_publishable_test"),
   },
   resolve: {
     alias: {

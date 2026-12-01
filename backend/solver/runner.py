@@ -1,6 +1,7 @@
 """CP-SAT solver orchestration and status mapping."""
 import itertools
 import os
+import threading
 import time
 from ortools.sat.python import cp_model
 
@@ -403,9 +404,18 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit_seconds
-    max_workers = int(os.environ.get("SOLVER_MAX_WORKERS", "2") or 2)
+    max_workers = int(os.environ.get("SOLVER_MAX_WORKERS", "8") or 8)
     solver.parameters.num_search_workers = max(1, min(max_workers, os.cpu_count() or 1))
-    status = solver.Solve(model)
+    # Stop as soon as the solution is provably within the gap of optimal
+    # instead of burning the whole time limit proving optimality. The
+    # objective is time-compactness, so a ~1% gap is invisible to users.
+    try:
+        gap = float(os.environ.get("SOLVER_RELATIVE_GAP", "0.01"))
+    except ValueError:
+        gap = 0.01
+    if gap > 0:
+        solver.parameters.relative_gap_limit = gap
+    status = _solve_with_stall_stop(solver, model)
 
     if status == cp_model.INFEASIBLE:
         msg = ("No valid timetable could be found with the current data and "
@@ -446,3 +456,49 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
 
     status_str = "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE"
     return status_str, placements, None
+
+
+class _ImprovementTracker(cp_model.CpSolverSolutionCallback):
+    """Records when the solver last found a better solution."""
+
+    def __init__(self):
+        super().__init__()
+        self.last_improvement = None
+
+    def on_solution_callback(self):
+        self.last_improvement = time.monotonic()
+        if os.environ.get('SOLVER_DEBUG'):
+            print(f'[solver] obj={self.ObjectiveValue()} bound={self.BestObjectiveBound()} t={self.WallTime():.1f}', flush=True)
+
+
+def _solve_with_stall_stop(solver, model):
+    """Solve, but stop early once the incumbent has stalled.
+
+    The compactness objective is hard to *prove* optimal, so without this
+    every run burned the full time limit even though the best timetable was
+    found in the first few seconds. ``SOLVER_STALL_SECONDS`` (default 6)
+    controls how long to wait without improvement; 0 disables it.
+    """
+    try:
+        stall = float(os.environ.get("SOLVER_STALL_SECONDS", "6"))
+    except ValueError:
+        stall = 6.0
+    if stall <= 0:
+        return solver.Solve(model)
+    tracker = _ImprovementTracker()
+    done = threading.Event()
+
+    def watchdog():
+        while not done.wait(0.25):
+            last = tracker.last_improvement
+            if last is not None and time.monotonic() - last >= stall:
+                solver.StopSearch()
+                return
+
+    t = threading.Thread(target=watchdog, daemon=True)
+    t.start()
+    try:
+        return solver.Solve(model, tracker)
+    finally:
+        done.set()
+        t.join(timeout=1)

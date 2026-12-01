@@ -436,6 +436,11 @@ def swap_faculty(db, assignment_a_id, assignment_b_id,
     leaving the database byte-identical — never A-moved/B-not.
     Returns (assignment_a, assignment_b, SwapValidationResult).
     """
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.helpers import StaleVersionError, bump_version_and_audit, verify_expected_version
     from backend.models import TeachingAssignment
     existing_a = TeachingAssignment.query.get(assignment_a_id)

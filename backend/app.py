@@ -19,7 +19,7 @@ if not (
     if os.path.isfile(os.path.join(_ROOT_DIR, ".env")):
         load_dotenv(os.path.join(_ROOT_DIR, ".env"))
 
-from flask import Flask, request, send_file, abort
+from flask import Flask, jsonify, request, send_file, abort
 from flask_login import LoginManager
 
 from backend.models import db, init_db, Config, AdminUser
@@ -72,6 +72,21 @@ def init_admin_from_env(target_app=None):
                 cfg.session_name = institution
 
         db.session.commit()
+
+
+def _content_disposition(filename: str) -> str:
+    """RFC 6266 header safe for non-ASCII titles (e.g. "Timetable — X").
+
+    A raw UTF-8 filename makes gunicorn reject the whole response.
+    """
+    from urllib.parse import quote
+    import unicodedata
+    ascii_name = unicodedata.normalize("NFKD", filename).encode("ascii", "ignore").decode("ascii")
+    ascii_name = "".join(c if (c.isalnum() or c in "._-") else "_" for c in ascii_name)
+    while "__" in ascii_name:
+        ascii_name = ascii_name.replace("__", "_")
+    ascii_name = ascii_name or "export"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
 
 
 def api_catchall_response():
@@ -152,7 +167,7 @@ def create_app(testing=None, database_url=None):
         """Every backend route requires auth except login, OPTIONS, and static files."""
         if request.method == "OPTIONS":
             return ("", 204)
-        allowed = {"static", "serve_react", "api.api_login", "auth.api_login"}
+        allowed = {"static", "health_check", "serve_react", "api.api_login", "auth.api_login"}
         if request.endpoint in allowed:
             return None
         from backend.auth import resolve_authenticated_user
@@ -177,6 +192,8 @@ def create_app(testing=None, database_url=None):
             response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
             response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+            response.headers["Access-Control-Max-Age"] = "600"
         return response
 
     @flask_app.route("/import/sample/<kind>")
@@ -191,25 +208,31 @@ def create_app(testing=None, database_url=None):
     def export_view(view, obj_id, fmt):
         cfg, days, periods = _cfg_days_periods()
         title = view_title(view, obj_id)
+        base_name = title.replace(" ", "_")
         classes = get_view_classes(view, obj_id)
         grid = exp.build_grid(classes, days, periods, cell_text_plain)
 
         if fmt == "csv":
             data = exp.export_csv(grid, days, periods)
             return (data, 200, {
-                "Content-Type": "text/csv",
-                "Content-Disposition": f"attachment; filename={title.replace(' ', '_')}.csv",
+                "Content-Type": "text/csv; charset=utf-8",
+                "Content-Disposition": _content_disposition(f"{base_name}.csv"),
             })
         if fmt == "html":
             data = exp.export_html(grid, days, periods, title=title)
             return (data, 200, {"Content-Type": "text/html"})
         if fmt == "xlsx":
             buf = exp.export_xlsx(grid, days, periods, title=title)
-            return send_file(buf, as_attachment=True, download_name=f"{title.replace(' ', '_')}.xlsx",
+            return send_file(buf, as_attachment=True, download_name=f"{base_name}.xlsx",
                              mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         abort(404)
 
-    @flask_app.route("/", defaults={"path": ""}, methods=["GET"])
+    @flask_app.route("/", methods=["GET"])
+    @flask_app.route("/health", methods=["GET"])
+    def health_check():
+        """Unauthenticated root and health check endpoints for deployment probes."""
+        return jsonify({"status": "ok", "service": "UniSchedule API"})
+
     @flask_app.route("/<path:path>", methods=["GET"])
     def serve_react(path):
         """Serve the React production build with SPA fallback."""

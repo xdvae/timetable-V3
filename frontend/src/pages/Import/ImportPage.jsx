@@ -33,7 +33,7 @@ import { useToast } from "@/hooks/use-toast.js";
 import { getImportRowErrors, safeMessage } from "@/lib/failures.js";
 import { emitOnSuccess, IMPORT_WORKLOAD_DOMAINS, ROOMS_DOMAINS } from "@/lib/propagation.js";
 import { cn } from "@/lib/utils.js";
-import { importRoomsCsv, importWorkloadCsv } from "@/services/api/import.js";
+import { downloadSample, importRoomsCsv, importWorkloadCsv } from "@/services/api/import.js";
 
 const MAX_SHOWN_ERRORS = 10;
 
@@ -358,11 +358,18 @@ function ImportCard({
     <Panel title={title} description={description}>
       {sampleHref ? (
         <div className="mb-4">
-          <Button asChild variant="outline" size="sm">
-            <a href={sampleHref}>
-              <Download aria-hidden="true" />
-              {sampleLabel}
-            </a>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const kind = sampleHref.split("/").pop();
+              downloadSample(kind).catch(() => {
+                window.alert("Could not download the sample file. Please try again.");
+              });
+            }}
+          >
+            <Download aria-hidden="true" />
+            {sampleLabel}
           </Button>
         </div>
       ) : null}

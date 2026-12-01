@@ -44,6 +44,7 @@ STALE_VERSION = "STALE_VERSION"
 SOLVER_BUSY = "SOLVER_BUSY"
 SCHEDULING_FAILED = "SCHEDULING_FAILED"
 INTERNAL_ERROR = "INTERNAL_ERROR"
+VALIDATION_ERROR = "VALIDATION_ERROR"
 
 INTERNAL_ERROR_MESSAGE = (
     "Something went wrong on the server. Please try again."
@@ -133,10 +134,22 @@ def _normalize_field_errors(field_errors):
     return out or None
 
 
+_DEFAULT_CODE_BY_STATUS = {
+    400: "BAD_REQUEST",
+    401: "AUTH_REQUIRED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
+    422: "VALIDATION_ERROR",
+}
+
+
 def error_payload(code, message, status=422, details=None,
                   field_errors=None, failures=None):
     """Build the unified error body (no Flask dependency)."""
-    code = code if isinstance(code, str) and code else INTERNAL_ERROR
+    if not (isinstance(code, str) and code):
+        code = _DEFAULT_CODE_BY_STATUS.get(status, INTERNAL_ERROR)
     safe_details = _safe_json(details) if details is not None else None
     safe_fields = _normalize_field_errors(field_errors)
     safe_failures = _safe_json(failures) if failures is not None else None

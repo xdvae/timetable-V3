@@ -49,6 +49,18 @@ export function ChangePasswordPage() {
       if (nextPwd !== confirmPwd) {
         throw new Error("New password and confirmation don't match.");
       }
+      if (!cur) {
+        throw new Error("Enter your current password.");
+      }
+      // Re-verify the current password before allowing the change, so an
+      // unattended signed-in browser can't be used to take over the account.
+      const email = user?.email;
+      if (email) {
+        const { error: verifyErr } = await supabase.auth.signInWithPassword({ email, password: cur });
+        if (verifyErr) {
+          throw new Error("Current password is incorrect.");
+        }
+      }
       const { error: sbErr } = await supabase.auth.updateUser({ password: nextPwd });
       if (sbErr) {
         throw new Error(sbErr.message || "Could not update password.");

@@ -222,9 +222,21 @@ def api_assignments():
 @academic_bp.route("/overview", methods=["GET"])
 @require_role("admin", "coordinator", "viewer")
 def api_overview():
-    enrollments = Enrollment.query.all()
+    # Bulk-load every table once and group in Python: the previous
+    # per-section / per-faculty queries cost ~140 DB round-trips.
+    from collections import defaultdict
+    enrollments = Enrollment.query.order_by(Enrollment.id).all()
     faculty = Faculty.query.order_by(Faculty.name).all()
     loads = _faculty_load_map()
+    sections_by_enr = defaultdict(list)
+    for s in Section.query.order_by(Section.id).all():
+        sections_by_enr[s.enrollment_id].append(s)
+    groups_by_sec = defaultdict(list)
+    for lg in LabGroup.query.order_by(LabGroup.id).all():
+        groups_by_sec[lg.section_id].append(lg)
+    assignments_by_fac = defaultdict(list)
+    for a in TeachingAssignment.query.order_by(TeachingAssignment.id).all():
+        assignments_by_fac[a.faculty_id].append(a)
     return jsonify({
         "enrollments": [{
             "id": e.id,
@@ -235,8 +247,8 @@ def api_overview():
                 "preferred_theory_room_id": s.preferred_theory_room_id,
                 "lab_groups": [{"id": lg.id, "name": lg.name,
                                  "student_count": lg.student_count}
-                               for lg in LabGroup.query.filter_by(section_id=s.id).all()],
-            } for s in Section.query.filter_by(enrollment_id=e.id).all()],
+                               for lg in groups_by_sec.get(s.id, [])],
+            } for s in sections_by_enr.get(e.id, [])],
         } for e in enrollments],
         "faculty": [{
             "id": f.id, "name": f.name, "faculty_type": f.faculty_type,
@@ -247,7 +259,7 @@ def api_overview():
                 "subject_name": a.subject.name if a.subject else "?",
                 "group": a.group_label(), "session_type": a.session_type,
                 "periods_per_week": a.periods_per_week,
-            } for a in TeachingAssignment.query.filter_by(faculty_id=f.id).all()],
+            } for a in assignments_by_fac.get(f.id, [])],
         } for f in faculty],
     })
 

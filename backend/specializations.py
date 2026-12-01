@@ -351,6 +351,11 @@ def specialization_json(spec, memberships=None, slots=None,
 def create_specialization(db, *, name, enrollment_id, session_type="theory",
                           block_length=1, periods_per_week=2):
     """Validate + persist one Specialization (no slots/memberships yet)."""
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.models import Enrollment, Specialization
     name = (name or "").strip()
     try:
@@ -409,6 +414,11 @@ def delete_specialization(db, specialization_id):
     for its specialization assignments are also removed (they are
     specialization footprint, never normal teaching). Normal assignments
     are never touched."""
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.models import (ScheduledClass, Specialization,
                                 SpecializationMembership, SpecializationSlot,
                                 TeachingAssignment)
@@ -452,6 +462,11 @@ def add_or_update_membership(db, specialization_id, section_id,
                              student_count):
     """Create or update one membership (upsert). Validates enrollment
     match, positivity, section capacity, and aggregate section allocation."""
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.models import (Section, Specialization,
                                 SpecializationMembership)
     try:
@@ -532,6 +547,11 @@ def add_or_update_membership(db, specialization_id, section_id,
 
 def delete_membership(db, specialization_id, section_id):
     """Remove one membership (no-op-safe)."""
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.models import SpecializationMembership
     row = SpecializationMembership.query.filter_by(
         specialization_id=specialization_id,

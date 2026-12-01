@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import {
   ArrowLeft,
@@ -41,7 +41,8 @@ import { useMutation } from "@/hooks/use-mutation.js";
 import { useToast } from "@/hooks/use-toast.js";
 import { getFailures, safeMessage } from "@/lib/failures.js";
 import { emitOnSuccess, GENERATION_DOMAINS } from "@/lib/propagation.js";
-import { exportUrl, getTimetableHome, getTimetableView, runScheduler } from "@/services/api/timetable.js";
+import { downloadExport, getScheduleStatus, getTimetableHome, getTimetableView, runScheduler } from "@/services/api/timetable.js";
+import { GenerationProgress } from "@/components/timetable/GenerationProgress.jsx";
 import { TimetableGrid } from "@/components/timetable/TimetableGrid.jsx";
 import { TimetableLegend } from "@/components/timetable/TimetableLegend.jsx";
 import { filterDayRows, summarizeDayRows, todayAbbrev } from "@/components/timetable/timetable-helpers.js";
@@ -58,22 +59,125 @@ function hasScheduledClasses(dayRows) {
 }
 
 /**
- * Schedule generation panel. Invokes the existing OR-Tools scheduler via
- * POST /api/schedule/run and displays its result; all solving stays
- * server-side. Generation REPLACES the stored timetable, so confirmation
- * is required. The run can take up to ~30s: the button stays disabled with
- * a textual progress indicator (the backend exposes no progress events).
+ * Schedule generation panel. Invokes the OR-Tools scheduler via
+ * POST /api/schedule/run. Generation REPLACES the stored timetable, so
+ * confirmation is required.
+ *
+ * Concurrency handling:
+ * - A run already in progress (another admin, another tab, or this tab
+ *   after a reload) is detected via /api/schedule/status on mount and
+ *   shown as a live loader; the button stays disabled until it finishes.
+ * - A 409 SOLVER_BUSY response switches to watching that run.
+ * - If the connection drops or a proxy times out mid-run, the server keeps
+ *   solving, so we poll the status for the real outcome instead of
+ *   reporting a false failure.
  */
+const WATCH_INTERVAL_MS = 2000;
+
+function parseServerTime(value) {
+  const t = value ? Date.parse(value) : NaN;
+  return Number.isFinite(t) ? Math.min(t, Date.now()) : Date.now();
+}
+
 function GeneratePanel({ onGenerated }) {
   const toast = useToast();
   const { isAdmin } = useAuth();
   const { execute, isSubmitting } = useMutation(runScheduler);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [result, setResult] = useState(null);
+  const [startedAt, setStartedAt] = useState(null);
+  // Run being watched (started elsewhere, or ours after a dropped connection).
+  const [watching, setWatching] = useState(null); // { runId, startedAt, mine }
+
+  const finishWatching = useCallback(
+    (run, mine) => {
+      setWatching(null);
+      if (run?.status === "completed") {
+        const data = { message: "Timetable generated.", status: "COMPLETED" };
+        setResult({ ok: true, data });
+        if (mine) toast.success("Timetable generated.", { title: "Schedule generated" });
+        onGenerated();
+        emitOnSuccess({ ok: true, data }, GENERATION_DOMAINS);
+      } else if (run?.status === "failed") {
+        const error = new Error(run.error_message || "Scheduling failed.");
+        setResult({ ok: false, error });
+        if (mine) toast.error(safeMessage(error.message, "Scheduling failed."), { title: "Scheduling failed" });
+      }
+    },
+    [onGenerated, toast]
+  );
+
+  // Detect a run that is already in progress when the panel mounts.
+  useEffect(() => {
+    let cancelled = false;
+    getScheduleStatus()
+      .then((status) => {
+        if (cancelled || !status?.active || !status.run) return;
+        setWatching({ runId: status.run.id, startedAt: parseServerTime(status.run.started_at), mine: false });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Poll while watching a run we did not get a direct response for.
+  useEffect(() => {
+    if (!watching) return undefined;
+    let cancelled = false;
+    let timer = null;
+    let misses = 0;
+    async function tick() {
+      try {
+        const status = await getScheduleStatus();
+        if (cancelled) return;
+        misses = 0;
+        const run = status?.run;
+        const sameRun = !watching.runId || run?.id === watching.runId || (run && run.id > watching.runId);
+        if (!status?.active && sameRun) {
+          finishWatching(run, watching.mine);
+          return;
+        }
+      } catch {
+        misses += 1;
+        if (misses >= 15) {
+          // ~30s of failures: stop polling, let the user retry manually.
+          if (!cancelled) {
+            setWatching(null);
+            setResult({ ok: false, error: new Error("Lost contact with the server. Reload to see the latest timetable.") });
+          }
+          return;
+        }
+      }
+      if (!cancelled) timer = setTimeout(tick, WATCH_INTERVAL_MS);
+    }
+    timer = setTimeout(tick, WATCH_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [watching, finishWatching]);
+
+  const busy = isSubmitting || watching !== null;
+
+  // Leaving the page doesn't cancel the server run, but warn anyway so the
+  // admin doesn't think the result was lost.
+  useEffect(() => {
+    if (!isSubmitting) return undefined;
+    const handler = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [isSubmitting]);
 
   async function handleConfirm() {
     setConfirmOpen(false);
+    if (busy) return; // double-submit guard
     setResult(null);
+    const begin = Date.now();
+    setStartedAt(begin);
     const res = await execute();
     if (res.ok) {
       setResult({ ok: true, data: res.data });
@@ -82,15 +186,24 @@ function GeneratePanel({ onGenerated }) {
       // Phase 6P: generation replaced the persisted schedule (non-locked rows
       // + specialization slots); every schedule-dependent domain emits.
       emitOnSuccess(res, GENERATION_DOMAINS);
-    } else if (res.error) {
-      // Backend message preserved verbatim (e.g. "Scheduling failed: …");
-      // structured infeasibility/conflict failures (SCHEDULING_INFEASIBLE,
-      // specialization codes) render below with their details intact.
-      // The previous schedule, if any, is left untouched server-side, so a
-      // failed generation emits nothing and triggers no refetch.
-      setResult({ ok: false, error: res.error });
-      toast.error(safeMessage(res.error.message, "Scheduling failed."), { title: "Scheduling failed" });
+      return;
     }
+    const err = res.error;
+    if (err?.code === "SOLVER_BUSY") {
+      const runId = err?.payload?.details?.solver_run_id ?? null;
+      toast.info("Another generation is already running — showing its progress.");
+      setWatching({ runId, startedAt: begin, mine: false });
+      return;
+    }
+    if (err && (err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504)) {
+      // The request died in transit; the server-side run may still finish.
+      setWatching({ runId: null, startedAt: begin, mine: true });
+      return;
+    }
+    // Backend message preserved verbatim (e.g. "Scheduling failed: …");
+    // the previous schedule is left untouched server-side.
+    setResult({ ok: false, error: err });
+    toast.error(safeMessage(err?.message, "Scheduling failed."), { title: "Scheduling failed" });
   }
 
   return (
@@ -101,11 +214,11 @@ function GeneratePanel({ onGenerated }) {
       actions={
         <Button
           onClick={() => setConfirmOpen(true)}
-          disabled={isSubmitting || !isAdmin}
+          disabled={busy || !isAdmin}
           title={!isAdmin ? "Admin role required to generate timetable" : undefined}
           size="lg"
         >
-          {isSubmitting ? (
+          {busy ? (
             <>
               <LoaderCircle className="animate-spin" aria-hidden="true" />
               Generating…
@@ -116,12 +229,19 @@ function GeneratePanel({ onGenerated }) {
         </Button>
       }
     >
-      {isSubmitting ? (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-          <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-          Schedule generation is in progress. This usually takes a few seconds to under a minute —
-          please wait.
-        </p>
+      {isSubmitting && !watching && startedAt ? (
+        <GenerationProgress startedAt={startedAt} />
+      ) : null}
+      {watching ? (
+        <GenerationProgress
+          startedAt={watching.startedAt}
+          title={watching.mine ? "Generating timetable" : "Another generation is in progress"}
+          note={
+            watching.mine
+              ? "The connection dropped, but the server is still working — we'll show the result as soon as it's saved."
+              : "Started by another administrator or tab. The button unlocks automatically when it finishes."
+          }
+        />
       ) : null}
       {result?.ok ? (
         <Alert variant="success">
@@ -287,6 +407,18 @@ export function TimetableViewPage() {
   const isValidView = VALID_VIEWS.includes(view);
   const fetcher = useCallback(() => getTimetableView(view, id), [view, id]);
   const { data, error, isLoading, retry } = useApi(fetcher, ["schedule"]);
+  const toast = useToast();
+  const [exporting, setExporting] = useState(null);
+  async function handleExport(fmt) {
+    setExporting(fmt);
+    try {
+      await downloadExport(view, id, fmt);
+    } catch (err) {
+      toast.error(safeMessage(err?.message, "Export failed."), { title: "Export failed" });
+    } finally {
+      setExporting(null);
+    }
+  }
   // Phase 6R: display-only day filter + informational today marker.
   // Both derive from the already-fetched payload: no extra GET, no
   // invalidation, no mutation. `today` is computed once (no timer).
@@ -385,23 +517,17 @@ export function TimetableViewPage() {
               Open in Editor
             </Link>
           </Button>
-          <Button asChild variant="outline" size="sm">
-            <a href={exportUrl(view, id, "xlsx")}>
-              <Download aria-hidden="true" />
-              Excel
-            </a>
+          <Button variant="outline" size="sm" disabled={exporting !== null} onClick={() => handleExport("xlsx")}>
+            <Download aria-hidden="true" />
+            {exporting === "xlsx" ? "Preparing…" : "Excel"}
           </Button>
-          <Button asChild variant="outline" size="sm">
-            <a href={exportUrl(view, id, "csv")}>
-              <Download aria-hidden="true" />
-              CSV
-            </a>
+          <Button variant="outline" size="sm" disabled={exporting !== null} onClick={() => handleExport("csv")}>
+            <Download aria-hidden="true" />
+            {exporting === "csv" ? "Preparing…" : "CSV"}
           </Button>
-          <Button asChild variant="outline" size="sm">
-            <a href={exportUrl(view, id, "html")} target="_blank" rel="noreferrer">
-              <Printer aria-hidden="true" />
-              Print
-            </a>
+          <Button variant="outline" size="sm" disabled={exporting !== null} onClick={() => handleExport("html")}>
+            <Printer aria-hidden="true" />
+            {exporting === "html" ? "Preparing…" : "Print"}
           </Button>
         </>
       }

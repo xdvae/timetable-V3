@@ -73,6 +73,17 @@ def register_blueprint_error_handlers(bp):
     @bp.errorhandler(Exception)
     def _handle_unexpected(err):
         from werkzeug.exceptions import HTTPException
+        if not isinstance(err, HTTPException):
+            # Log the real traceback server-side (the client still gets the
+            # sanitized message) and drop the broken transaction so the
+            # pooled connection is reusable by the next request.
+            from flask import current_app
+            current_app.logger.exception("Unhandled error on %s %s",
+                                         request.method, request.path)
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
         if isinstance(err, HTTPException):
             status = err.code or 500
             if status == 404:

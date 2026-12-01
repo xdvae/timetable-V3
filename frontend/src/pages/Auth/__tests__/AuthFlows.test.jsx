@@ -190,9 +190,74 @@ describe("SignUpPage", () => {
   });
 });
 
-describe("AuthProvider deactivated account handling", () => {
-  it("redirects to /login and surfaces deactivated message on 403 ACCOUNT_DEACTIVATED", async () => {
+describe("AuthProvider & RequireAuth", () => {
+  it("redirects / to /login with configuration error when Supabase env vars are missing", async () => {
     vi.spyOn(supabaseLib, "isSupabaseConfigured").mockReturnValue(false);
+
+    const el = mount(
+      <MemoryRouter initialEntries={["/"]}>
+        <AuthProvider>
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <RequireAuth>
+                  <div>Protected Dashboard</div>
+                </RequireAuth>
+              }
+            />
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await flush();
+    await flush();
+
+    expect(el.textContent).toContain("Sign in");
+    expect(el.textContent).toContain("Authentication is not configured.");
+    expect(el.textContent).not.toContain("Protected Dashboard");
+  });
+
+  it("redirects /timetable to /login when unauthenticated", async () => {
+    vi.spyOn(supabaseLib, "isSupabaseConfigured").mockReturnValue(true);
+    vi.spyOn(supabaseLib.supabase.auth, "getSession").mockResolvedValue({
+      data: { session: null },
+      error: null,
+    });
+
+    const el = mount(
+      <MemoryRouter initialEntries={["/timetable"]}>
+        <AuthProvider>
+          <Routes>
+            <Route
+              path="/timetable"
+              element={
+                <RequireAuth>
+                  <div>Protected Timetable</div>
+                </RequireAuth>
+              }
+            />
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await flush();
+    await flush();
+
+    expect(el.textContent).toContain("Sign in");
+    expect(el.textContent).not.toContain("Protected Timetable");
+  });
+
+  it("redirects to /login and surfaces deactivated message on 403 ACCOUNT_DEACTIVATED", async () => {
+    vi.spyOn(supabaseLib, "isSupabaseConfigured").mockReturnValue(true);
+    vi.spyOn(supabaseLib.supabase.auth, "getSession").mockResolvedValue({
+      data: { session: { access_token: "tok" } },
+      error: null,
+    });
     vi.spyOn(authApi, "me").mockRejectedValue(
       new ApiError("This account has been deactivated. Contact an administrator.", {
         status: 403,
@@ -225,5 +290,61 @@ describe("AuthProvider deactivated account handling", () => {
       "This account has been deactivated. Contact an administrator."
     );
     expect(el.textContent).not.toContain("Protected App");
+  });
+
+  it("does not show deactivated message when /api/me returns 401 after sign-in", async () => {
+    vi.spyOn(supabaseLib, "isSupabaseConfigured").mockReturnValue(true);
+    vi.spyOn(supabaseLib.supabase.auth, "getSession").mockResolvedValue({
+      data: { session: null },
+      error: null,
+    });
+    vi.spyOn(supabaseLib.supabase.auth, "signInWithPassword").mockResolvedValue({
+      data: { user: { id: "u1" }, session: { access_token: "tok" } },
+      error: null,
+    });
+    vi.spyOn(authApi, "me").mockRejectedValue(
+      new ApiError("Invalid or expired authentication token.", {
+        status: 401,
+        payload: { code: "AUTH_REQUIRED" },
+      })
+    );
+
+    const el = mount(
+      <MemoryRouter initialEntries={["/login"]}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/" element={<div>Protected App</div>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    await flush();
+
+    const emailInput = el.querySelector("#auth-email");
+    const passwordInput = el.querySelector("#auth-password");
+    const form = el.querySelector("form");
+
+    await act(async () => {
+      const setVal = (input, val) => {
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype,
+          "value"
+        ).set;
+        setter.call(input, val);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      setVal(emailInput, "admin@example.com");
+      setVal(passwordInput, "correct-password");
+    });
+
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(el.textContent).toContain("Invalid or expired authentication token.");
+    expect(el.textContent).not.toContain("This account has been deactivated");
   });
 });

@@ -417,6 +417,11 @@ def move_scheduled_class(db, scheduled_class_id, *, day, start_period,
     Returns (ScheduledClass, MoveValidationResult). Never moves unrelated
     classes, never reruns the solver, preserves run_id.
     """
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.helpers import StaleVersionError, bump_version_and_audit, verify_expected_version
     from backend.models import ScheduledClass
     sc_existing = ScheduledClass.query.get(scheduled_class_id)

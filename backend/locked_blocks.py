@@ -382,6 +382,11 @@ def create_locked_block(db, *, assignment_id, day, start_period, length,
     Either both rows are created or neither is (transaction rollback on
     any validation or database failure).
     """
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.models import (Faculty, LockedBlock, Room, ScheduledClass,
                                 TeachingAssignment)
     if kind not in VALID_KINDS:
@@ -553,6 +558,11 @@ def delete_locked_block(db, locked_block_id, expected_version=None, updated_by=N
     Removal never invalidates the remaining schedule (it only frees
     resources), so cancellation is always permitted once the block exists.
     """
+    # Serialize timetable mutations across requests/workers so two
+    # concurrent edits can't both pass validation (double booking /
+    # lost update). Released automatically at commit/rollback.
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
     from backend.helpers import verify_expected_version
     from backend.models import LockedBlock, ScheduledClass
     lb = LockedBlock.query.get(locked_block_id)
