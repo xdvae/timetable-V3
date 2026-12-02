@@ -221,12 +221,13 @@ class TestStartDominance(unittest.TestCase):
             preferred_theory_rooms={1: 1})
         self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
         self.assertEqual(len(placements), 1)
-        # Locked assignment is never re-emitted; the normal session takes
-        # the earlier start in the other room instead of waiting for R101.
+        # Locked assignment is never re-emitted. Home room is strict (v8
+        # rule): the section waits for its own room R101 rather than taking
+        # the earlier start elsewhere.
         self.assertEqual(placements[0]["assignment_id"], 1)
         self.assertEqual((placements[0]["day"],
                           placements[0]["start_period"],
-                          placements[0]["room_id"]), ("Mon", 0, 2))
+                          placements[0]["room_id"]), ("Mon", 1, 1))
 
 
 class TestOccupiedFallback(unittest.TestCase):

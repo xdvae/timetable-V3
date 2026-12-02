@@ -22,7 +22,7 @@ class Config(db.Model):
     # lunch_mode == "fixed"; 0/None otherwise so no block-geometry rule applies).
     break_after_periods = db.Column(db.Integer, default=0)
     # Max back-to-back periods a teacher may teach; NULL/0 = no limit.
-    max_consecutive_teaching = db.Column(db.Integer, nullable=True, default=None)
+    max_consecutive_teaching = db.Column(db.Integer, nullable=True, default=3)
     # Lunch handling:
     #   "flexible" (default) — every section and every teacher gets at least
     #                          one free period inside `lunch_window` each day,
@@ -482,5 +482,5 @@ def init_db(app):
             # back-to-back teaching.
             db.session.add(Config(lunch_mode="flexible", lunch_window="2,3,4",
                                   break_after_periods=0,
-                                  max_consecutive_teaching=None))
+                                  max_consecutive_teaching=3))
             db.session.commit()

@@ -473,7 +473,7 @@ class TestObjectiveConstruction(unittest.TestCase):
 
 # ------------------------------------------------------- Part 2: behavior
 class TestStartPriority(unittest.TestCase):
-    def test_earlier_start_beats_preferred_room(self):
+    def test_home_room_is_strict_over_earlier_start(self):
         locked_asg = _FakeAssignment(9, 9, "theory", section_id=2)
         normal = _FakeAssignment(1, 1, "theory", section_id=1)
         locked = [{"locked_block_id": 7, "assignment_id": 9, "day": "Mon",
@@ -485,9 +485,10 @@ class TestStartPriority(unittest.TestCase):
             None, time_limit_seconds=10, locked_placements=locked,
             preferred_theory_rooms={1: 1})
         self.assertTrue(_ok(status))
+        # v8 rule: a section's own home room is a pin, not a preference.
         self.assertEqual((placements[0]["day"],
                           placements[0]["start_period"],
-                          placements[0]["room_id"]), ("Mon", 0, 2))
+                          placements[0]["room_id"]), ("Mon", 1, 1))
 
     def test_earlier_start_beats_faculty_window(self):
         a = [_FakeAssignment(1, 1, "theory", section_id=1)]

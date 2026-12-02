@@ -395,8 +395,28 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                 return True
         return False
 
+    # Home room (v8 rule): a section's own theory classes are pinned to its
+    # home room whenever that room fits them; it stays free for others
+    # whenever the section isn't using it.
+    from backend.solver.soft_objectives import normalize_preferred_rooms
+    _home = normalize_preferred_rooms(preferred_theory_rooms, rooms) if preferred_theory_rooms else {}
+    # A room set as home for several sections can't hold all of them at
+    # once, so for those it stays a preference (soft) rather than a pin.
+    from collections import Counter as _C
+    _shared = {rid for rid, n in _C(_home.values()).items() if n > 1}
+    _home = {sec: rid for sec, rid in _home.items() if rid not in _shared}
+
     for s_idx, sess in enumerate(sessions):
         rooms_ok = compatible_rooms(sess, rooms)
+        if _home and sess["session_type"] == "theory" and not is_spec_idx[s_idx] \
+                and str(sess.get("group_key", "")).startswith("section:"):
+            try:
+                _hid = _home.get(int(sess["group_key"].split(":", 1)[1]))
+            except ValueError:
+                _hid = None
+            _pinned = [r for r in rooms_ok if _hid is not None and r.id == _hid]
+            if _pinned:
+                rooms_ok = _pinned
         if not rooms_ok:
             if is_spec_idx[s_idx]:
                 return ("INFEASIBLE", [],
