@@ -295,7 +295,8 @@ def check_hard_violations(placements, assignments, rooms, faculty_unavailable,
     if max_consecutive and max_consecutive > 0:
         for (fid, day), occ in fac_by_day.items():
             res = rules.check_faculty_consecutive(occ, max_consecutive,
-                                                  faculty_id=fid, day=day)
+                                                  faculty_id=fid, day=day,
+                                                  break_after=break_after)
             if not res.ok:
                 violations.append(res.message)
     for (gkey, day), occ in theory_by_sec_day.items():

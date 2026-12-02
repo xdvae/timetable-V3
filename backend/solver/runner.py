@@ -47,7 +47,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
     assignment below always succeeds. Set SOLVER_ROOM_POOLING=0 to disable.
     """
     if os.environ.get("SOLVER_ROOM_POOLING", "1") == "0" or not rooms:
-        return _run_scheduler_core(
+        return _solve_phased(
             assignments, rooms, faculty_unavailable, days, num_periods,
             break_after, max_consecutive, time_limit_seconds,
             locked_placements, specialization_data, preferred_theory_rooms,
@@ -69,7 +69,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
     rep_order = {r.id: i for i, r in enumerate(rooms)}
     reps.sort(key=lambda r: rep_order[r.id])
     capacity = {rid: len(ids) for rid, ids in members.items()}
-    status, placements, message = _run_scheduler_core(
+    status, placements, message = _solve_phased(
         assignments, reps, faculty_unavailable, days, num_periods,
         break_after, max_consecutive, time_limit_seconds,
         locked_placements, specialization_data, preferred_theory_rooms,
@@ -95,7 +95,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                     busy.update((rid, day, p) for p in span)
                     break
             else:  # cannot happen when pool capacity held; stay safe
-                return _run_scheduler_core(
+                return _solve_phased(
                     assignments, rooms, faculty_unavailable, days, num_periods,
                     break_after, max_consecutive, time_limit_seconds,
                     locked_placements, specialization_data,
@@ -104,12 +104,74 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
     return status, placements, message
 
 
+def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
+                  break_after, max_consecutive, time_limit_seconds=30,
+                  locked_placements=None, specialization_data=None,
+                  preferred_theory_rooms=None, faculty_preferences=None,
+                  room_capacity=None, lunch_window=None, allow_unplaced=False):
+    """Complete timetable first, polish second.
+
+    Phase 1 solves only the hard rules (no objective) — CP-SAT finds a
+    valid full timetable quickly even on a single slow CPU. Phase 2 uses the
+    remaining time to improve it (compact days, full rooms, lab rotation),
+    starting from phase 1's answer; if phase 2 can't beat it in time, the
+    phase-1 timetable is returned. Nice-to-haves can therefore never cost a
+    complete timetable. SOLVER_PHASED=0 restores the single-shot solve.
+    """
+    common = dict(locked_placements=locked_placements,
+                  specialization_data=specialization_data,
+                  preferred_theory_rooms=preferred_theory_rooms,
+                  faculty_preferences=faculty_preferences,
+                  room_capacity=room_capacity, lunch_window=lunch_window)
+    args = (assignments, rooms, faculty_unavailable, days, num_periods,
+            break_after, max_consecutive)
+    if os.environ.get("SOLVER_PHASED", "1") == "0":
+        return _run_scheduler_core(*args, time_limit_seconds,
+                                   allow_unplaced=allow_unplaced, **common)
+    t0 = time.monotonic()
+    left = lambda: time_limit_seconds - (time.monotonic() - t0)
+    choice = {}
+    st1, pl1, msg1 = _run_scheduler_core(
+        *args, max(5, time_limit_seconds * 0.6), allow_unplaced=False,
+        objective_mode="none", choice_out=choice, stall_seconds=0, **common)
+    if st1 not in ("OPTIMAL", "FEASIBLE"):
+        if st1 in ("NO_SESSIONS", "MODEL_INVALID") or not allow_unplaced:
+            if st1 == "UNKNOWN" and left() > 5 and not allow_unplaced:
+                return _run_scheduler_core(*args, left(), allow_unplaced=False,
+                                           objective_mode="start", **common)
+            return st1, pl1, msg1
+        # Can't place everything: place as much as possible, then polish.
+        choice = {}
+        st1, pl1, msg1 = _run_scheduler_core(
+            *args, max(5, left() * 0.7), allow_unplaced=True,
+            objective_mode="place", choice_out=choice, **common)
+        if st1 not in ("OPTIMAL", "FEASIBLE", "PARTIAL") or left() < 4:
+            return st1, pl1, msg1
+        st2, pl2, msg2 = _run_scheduler_core(
+            *args, left(), allow_unplaced=True, objective_mode="full",
+            hint_choice=choice, **common)
+        if st2 in ("OPTIMAL", "FEASIBLE") or (
+                st2 == "PARTIAL" and sum(p["length"] for p in pl2)
+                >= sum(p["length"] for p in pl1)):
+            return st2, pl2, msg2
+        return st1, pl1, msg1
+    if left() < 4:
+        return "FEASIBLE", pl1, None
+    st2, pl2, msg2 = _run_scheduler_core(
+        *args, left(), allow_unplaced=False, objective_mode="full",
+        hint_choice=choice, **common)
+    if st2 in ("OPTIMAL", "FEASIBLE"):
+        return st2, pl2, msg2
+    return "FEASIBLE", pl1, None
+
+
 def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_periods,
                         break_after, max_consecutive, time_limit_seconds=30,
                         locked_placements=None, specialization_data=None,
                         preferred_theory_rooms=None, faculty_preferences=None,
                         room_capacity=None, lunch_window=None,
-                        allow_unplaced=False):
+                        allow_unplaced=False, objective_mode="full",
+                        hint_choice=None, choice_out=None, stall_seconds=None):
     """
     faculty_unavailable: dict faculty_id -> set of "day:period" strings
     locked_placements: optional list of fixed dicts, each with
@@ -499,20 +561,42 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
     if err is not None:
         return err
 
-    build_objective(
-        model, sessions, session_options, x, rooms, days,
-        num_periods, preferred_theory_rooms, faculty_preferences,
-        unplaced_ok=([i for i in range(len(sessions)) if not is_spec_idx[i]]
-                     if allow_unplaced else None),
-        room_capacity=room_capacity,
-        pack_rooms=os.environ.get("SOLVER_PACK_ROOMS", "1") != "0",
-    )
+    if objective_mode == "full":
+        build_objective(
+            model, sessions, session_options, x, rooms, days,
+            num_periods, preferred_theory_rooms, faculty_preferences,
+            unplaced_ok=([i for i in range(len(sessions)) if not is_spec_idx[i]]
+                         if allow_unplaced else None),
+            room_capacity=room_capacity,
+            pack_rooms=os.environ.get("SOLVER_PACK_ROOMS", "1") != "0",
+        )
+    elif objective_mode == "start":
+        # v8 objective only: earliest starts (compact days). Cheap.
+        model.Minimize(sum(st * x[(i, d, st, r)]
+                           for i in range(len(sessions))
+                           for (d, st, r) in session_options[i]))
+    elif objective_mode == "place" and allow_unplaced:
+        model.Maximize(sum(sessions[i]["length"] * x[(i, d, st, r)]
+                           for i in range(len(sessions))
+                           for (d, st, r) in session_options[i]))
+    # objective_mode == "none": pure feasibility (fastest)
+
+    if hint_choice:
+        for s_idx, opts in enumerate(session_options):
+            choice = hint_choice.get(s_idx)
+            if choice is None:
+                continue
+            for o in opts:
+                model.AddHint(x[(s_idx,) + tuple(o)], 1 if tuple(o) == tuple(choice) else 0)
 
     # Warm start: a fast greedy timetable as a solution hint, so CP-SAT
     # begins from a feasible point instead of searching for one (on big
     # instances that first search took 20s+ even on 2 dedicated cores).
     hint_complete = False
-    if os.environ.get("SOLVER_GREEDY_HINT", "0") == "1":
+    # Greedy warm start (on by default): places every class in well under a
+    # second, so even a single slow CPU starts CP-SAT from a complete
+    # timetable and only has to verify/repair and polish it.
+    if os.environ.get("SOLVER_GREEDY_HINT", "1") == "1" and not hint_choice:
         try:
             from backend.solver.greedy import build_greedy_hint
             _t0 = time.monotonic()
@@ -543,8 +627,14 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         # Make CP-SAT try the hinted assignment first; it is still fully
         # validated against every constraint.
         solver.parameters.repair_hint = True
-    max_workers = int(os.environ.get("SOLVER_MAX_WORKERS", "8") or 8)
-    solver.parameters.num_search_workers = max(1, min(max_workers, os.cpu_count() or 1))
+    # Each CP-SAT worker costs ~250 MB on a campus-sized model; one worker
+    # plus the greedy warm start fits a 512 MB server and still finishes in
+    # seconds. Raise SOLVER_MAX_WORKERS on bigger machines for more polish.
+    try:
+        max_workers = int(os.environ.get("SOLVER_MAX_WORKERS", "1") or 1)
+    except ValueError:
+        max_workers = 1
+    solver.parameters.num_search_workers = max(1, max_workers)
     # Stop as soon as the solution is provably within the gap of optimal
     # instead of burning the whole time limit proving optimality. The
     # objective is time-compactness, so a ~1% gap is invisible to users.
@@ -554,7 +644,9 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         gap = 0.01
     if gap > 0:
         solver.parameters.relative_gap_limit = gap
-    status = _solve_with_stall_stop(solver, model)
+    if hint_choice:
+        solver.parameters.repair_hint = True
+    status = _solve_with_stall_stop(solver, model, stall_seconds)
 
     if status == cp_model.INFEASIBLE:
         msg = ("No valid timetable could be found with the current data and "
@@ -584,6 +676,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
     for s_idx, sess in enumerate(sessions):
         for (d, start, r) in session_options[s_idx]:
             if solver.Value(x[(s_idx, d, start, r)]) == 1:
+                if choice_out is not None:
+                    choice_out[s_idx] = (d, start, r)
                 placements.append({
                     "assignment_id": sess["assignment_id"],
                     "day": d,
@@ -627,7 +721,7 @@ class _ImprovementTracker(cp_model.CpSolverSolutionCallback):
             print(f'[solver] obj={self.ObjectiveValue()} bound={self.BestObjectiveBound()} t={self.WallTime():.1f}', flush=True)
 
 
-def _solve_with_stall_stop(solver, model):
+def _solve_with_stall_stop(solver, model, stall_override=None):
     """Solve, but stop early once the incumbent has stalled.
 
     The compactness objective is hard to *prove* optimal, so without this
@@ -639,6 +733,8 @@ def _solve_with_stall_stop(solver, model):
         stall = float(os.environ.get("SOLVER_STALL_SECONDS", "6"))
     except ValueError:
         stall = 6.0
+    if stall_override is not None:
+        stall = stall_override
     if stall <= 0:
         return solver.Solve(model)
     tracker = _ImprovementTracker()
