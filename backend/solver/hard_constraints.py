@@ -189,6 +189,21 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                             if lab_vars:
                                 model.Add(sum(lab_vars) + sum(cohort_vars) <= 1)
 
+    # ---- Labs: a group takes at most one lab of the same subject per day
+    # (labs_per_week > 1 spreads over different days).
+    lab_by_assignment = {}
+    for s_idx, sess in enumerate(sessions):
+        if sess["session_type"] == "practical" and not is_spec_idx[s_idx]:
+            lab_by_assignment.setdefault(sess["assignment_id"], []).append(s_idx)
+    for idxs in lab_by_assignment.values():
+        if len(idxs) < 2:
+            continue
+        for d in days:
+            day_vars = [x[(i, dd, st, r)] for i in idxs
+                        for (dd, st, r) in session_options[i] if dd == d]
+            if len(day_vars) > 1:
+                model.Add(sum(day_vars) <= 1)
+
     # ---- Flexible lunch: one free lunch-window period per teacher and
     # per section, every day. The period is chosen by the solver, so each
     # group's lunch lands wherever it fits best ("whenever they're free").

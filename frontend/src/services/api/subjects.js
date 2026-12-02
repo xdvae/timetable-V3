@@ -27,3 +27,8 @@ export function createSubject(payload) {
 export function deleteSubject(id) {
   return api.post(`/api/subjects/${id}/delete`);
 }
+
+/** Set how many 2-hour labs each lab group has per week for a lab subject. */
+export function setSubjectLabs(id, labsPerWeek) {
+  return api.post(`/api/subjects/${id}/labs`, { labs_per_week: labsPerWeek });
+}

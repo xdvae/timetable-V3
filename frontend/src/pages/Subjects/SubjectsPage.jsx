@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, Plus, Trash2 } from "lucide-react";
+import { BookOpen, FlaskConical, Minus, Plus, Trash2 } from "lucide-react";
 
 import { Page, Panel } from "@/components/layout/page.jsx";
 import { EmptyState, PageLoading, QueryError } from "@/components/feedback/data-states.jsx";
@@ -34,7 +34,7 @@ import { useApi } from "@/hooks/use-api.js";
 import { useMutation } from "@/hooks/use-mutation.js";
 import { useToast } from "@/hooks/use-toast.js";
 import { emitOnSuccess, SUBJECTS_DOMAINS } from "@/lib/propagation.js";
-import { createSubject, deleteSubject, getSubjects } from "@/services/api/subjects.js";
+import { createSubject, deleteSubject, getSubjects, setSubjectLabs } from "@/services/api/subjects.js";
 
 function Hours({ value, unit }) {
   if (value === null || value === undefined) {
@@ -206,6 +206,60 @@ function AddSubjectDialog({ open, onOpenChange, onCreated, enrollments }) {
   );
 }
 
+/**
+ * Labs per week for a lab subject: each lab is one 2-hour session, and every
+ * lab group of the class gets its own (G1 and G2 each attend once).
+ */
+function LabsPerWeekCell({ subject, onSaved }) {
+  const toast = useToast();
+  const { execute, isSubmitting } = useMutation(({ id, n }) => setSubjectLabs(id, n));
+  const current = subject.labs_per_week ?? 1;
+
+  async function change(n) {
+    if (n < 1 || n === current || isSubmitting) return;
+    const res = await execute({ id: subject.id, n });
+    if (res.ok) {
+      toast.success(res.data.message || "Saved.");
+      onSaved();
+      emitOnSuccess(res, SUBJECTS_DOMAINS);
+    } else if (res.error) {
+      toast.error(res.error.message || "Could not save.");
+    }
+  }
+
+  if (!subject.is_lab) return <span className="text-muted-foreground">—</span>;
+  return (
+    <div className="flex items-center gap-2">
+      <div className="inline-flex items-center rounded-md border border-slate-300" role="group" aria-label={`Labs per week for ${subject.name}`}>
+        <button
+          type="button"
+          className="px-2 py-1 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+          onClick={() => change(current - 1)}
+          disabled={isSubmitting || current <= 1}
+          aria-label="One fewer lab per week"
+        >
+          <Minus className="size-3.5" aria-hidden="true" />
+        </button>
+        <span className="min-w-[2ch] px-1.5 text-center text-sm font-semibold tabular-nums" aria-live="polite">
+          {current}
+        </span>
+        <button
+          type="button"
+          className="px-2 py-1 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+          onClick={() => change(current + 1)}
+          disabled={isSubmitting || current >= 6}
+          aria-label="One more lab per week"
+        >
+          <Plus className="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      <span className="text-xs text-slate-500">
+        × 2 hrs{subject.lab_groups ? ` · ${subject.lab_groups} group${subject.lab_groups === 1 ? "" : "s"}` : ""}
+      </span>
+    </div>
+  );
+}
+
 export function SubjectsPage() {
   const toast = useToast();
   const { data, error, isLoading, retry } = useApi(getSubjects, ["subjects"]);
@@ -292,8 +346,12 @@ export function SubjectsPage() {
                 <TableHead scope="col">Program / Year</TableHead>
                 <TableHead scope="col">Credits</TableHead>
                 <TableHead scope="col">Theory</TableHead>
-                <TableHead scope="col">Practical</TableHead>
-                <TableHead scope="col">Block</TableHead>
+                <TableHead scope="col">
+                  <span className="inline-flex items-center gap-1">
+                    <FlaskConical className="size-3.5" aria-hidden="true" />
+                    Labs / week (per group)
+                  </span>
+                </TableHead>
                 <TableHead scope="col">
                   <span className="sr-only">Actions</span>
                 </TableHead>
@@ -314,14 +372,7 @@ export function SubjectsPage() {
                     <Hours value={subject.theory_hours_per_week} unit="hrs/wk" />
                   </TableCell>
                   <TableCell>
-                    <Hours value={subject.practical_hours_per_week} unit="hrs/wk" />
-                  </TableCell>
-                  <TableCell className="tabular-nums">
-                    {subject.practical_block_length != null ? (
-                      `${subject.practical_block_length} periods`
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )}
+                    <LabsPerWeekCell subject={subject} onSaved={retry} />
                   </TableCell>
                   <TableCell className="text-right">
                     <Button

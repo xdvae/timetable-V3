@@ -138,14 +138,14 @@ def build_objective(model, sessions, session_options, x, rooms, days,
                 * x[(s_idx, d, start, r)])
     # Upper bound of everything above (compactness + preferences).
     compact_bound = sum((num_periods + 1) * time_scale + 4 for _ in sessions) + 1
+    # ---- Tier 2: room packing (above compactness) -------------------
     room_unit = 0
+    room_bound = 0
     if pack_rooms:
-        # Room packing: minimise how many rooms each room type needs at
-        # once (peak concurrent use per room / identical-room pool). The
-        # rooms that ARE used then run full days instead of every room
-        # holding a few morning classes, and surplus rooms stay entirely
-        # free. Ranks above compactness; small capacity tie-break makes
-        # the solver prefer the smallest room that fits.
+        # Minimise how many rooms each room type / identical-room pool needs
+        # at once (peak concurrent use). Rooms that ARE used then run full
+        # days and surplus rooms stay entirely free. Small capacity
+        # tie-break: prefer the smallest room that fits.
         room_unit = compact_bound
         occ = {}
         for s_idx, sess in enumerate(sessions):
@@ -157,19 +157,58 @@ def build_objective(model, sessions, session_options, x, rooms, days,
         for (r, d, p), vs in occ.items():
             by_room.setdefault(r, []).append(vs)
         cap_of = {getattr(rm, "id", None): getattr(rm, "capacity", 0) or 0 for rm in rooms or []}
+        total_k = 0
         for r, slots in by_room.items():
             k = (room_capacity or {}).get(r, 1)
+            total_k += k
             peak = model.NewIntVar(0, k, f"peak_room_{r}")
             for vs in slots:
-                if len(vs) > 0:
-                    model.Add(sum(vs) <= peak)
+                model.Add(sum(vs) <= peak)
             objective_terms.append((room_unit + min(cap_of.get(r, 0), 999)) * peak)
+        room_bound = (room_unit + 1000) * (total_k + 1)
+
+    # ---- Tier 3: lab rotation (above room packing) -------------------
+    # When one lab group of a section is in a lab, its other groups should
+    # be in (different) labs at the same time instead of idling — e.g. G1
+    # does Networks Lab while G2 does DBMS Lab. Minimise the section-periods
+    # blocked by labs; every group's lab hours are fixed, so this is
+    # exactly maximising rotated, parallel labs.
+    rot_terms = []
+    children = {}
+    for s_idx, sess in enumerate(sessions):
+        parent = sess.get("parent_section_key")
+        if parent and sess["session_type"] == "practical":
+            children.setdefault(parent, set()).add(sess["group_key"])
+    rot_sections = {k for k, v in children.items() if len(v) >= 2}
+    if rot_sections:
+        busy = {}
+        for s_idx, sess in enumerate(sessions):
+            parent = sess.get("parent_section_key")
+            if parent not in rot_sections or sess["session_type"] != "practical":
+                continue
+            for (d, start, r) in session_options[s_idx]:
+                for p in range(start, start + sess["length"]):
+                    busy.setdefault((parent, d, p), []).append(x[(s_idx, d, start, r)])
+        for key, vs in busy.items():
+            if len(vs) == 1:
+                rot_terms.append(vs[0])
+                continue
+            b = model.NewBoolVar(f"labblock_{key[0]}_{key[1]}_{key[2]}")
+            for v in vs:
+                model.AddImplication(v, b)
+            rot_terms.append(b)
+    rot_unit = (compact_bound + room_bound) if rot_terms else 0
+    objective_terms.extend(rot_unit * t for t in rot_terms)
+    # placing one session can add at most `length` blocked periods
+    rot_session_max = rot_unit * 4
+
     if unplaced_ok:
         # Best-effort mode: leaving a session out costs more than anything
         # placing it could cost (it may open at most one more room, plus
         # its compactness/preferences), so the optimum always places as
         # many periods as physically fit, then packs rooms, then compacts.
-        worst = (num_periods + 1) * time_scale + 4 + (2 * room_unit + 1000 if room_unit else 0)
+        worst = ((num_periods + 1) * time_scale + 4
+                 + (2 * room_unit + 2000 if room_unit else 0) + rot_session_max)
         for s_idx in unplaced_ok:
             sess = sessions[s_idx]
             penalty = worst * max(1, sess["length"]) * 4

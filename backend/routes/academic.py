@@ -161,6 +161,10 @@ def api_section_preferred_room(sid):
 def api_subjects():
     subjects = Subject.query.all()
     enrollments = Enrollment.query.all()
+    labs = _labs_per_week_map()
+    group_counts = dict(db.session.query(TeachingAssignment.subject_id, func.count())
+                        .filter(TeachingAssignment.session_type == "practical")
+                        .group_by(TeachingAssignment.subject_id).all())
     return jsonify({
         "subjects": [{"id": s.id, "code": s.code, "name": s.name,
                       "enrollment_id": s.enrollment_id,
@@ -169,12 +173,79 @@ def api_subjects():
                       "credits": s.credits,
                       "theory_hours_per_week": s.theory_hours_per_week,
                       "practical_hours_per_week": s.practical_hours_per_week,
-                      "practical_block_length": s.practical_block_length}
+                      "practical_block_length": s.practical_block_length,
+                      "is_lab": s.id in labs or bool(s.practical_hours_per_week),
+                      "labs_per_week": labs.get(s.id) or _subject_default_labs(s),
+                      "lab_groups": group_counts.get(s.id, 0)}
                      for s in subjects],
         "enrollments": [{"id": e.id,
                          "program_name": e.program.name if e.program else "?",
                          "year_label": e.year_label} for e in enrollments],
     })
+
+
+LAB_LENGTH = 2  # a lab is one 2-hour session
+
+
+def _labs_per_week_map():
+    """subject_id -> labs per week per group (most common across groups)."""
+    from collections import Counter
+    per = {}
+    for a in TeachingAssignment.query.filter_by(session_type="practical").all():
+        bl = a.block_length or LAB_LENGTH
+        per.setdefault(a.subject_id, Counter())[max(1, a.periods_per_week // max(1, bl))] += 1
+    return {sid: c.most_common(1)[0][0] for sid, c in per.items()}
+
+
+def _subject_default_labs(s):
+    if s.practical_hours_per_week:
+        return max(1, s.practical_hours_per_week // (s.practical_block_length or LAB_LENGTH))
+    return None
+
+
+@academic_bp.route("/subjects/<int:sid>/labs", methods=["POST"])
+@require_role("admin", "coordinator")
+def api_subject_set_labs(sid):
+    """Set how many 2-hour labs each lab group has per week for a lab subject.
+
+    Applies to every lab group's practical assignment of this subject (each
+    group gets its own sessions) and becomes the default for new ones.
+    """
+    s = db.session.get(Subject, sid)
+    if s is None:
+        raise ApiError("Subject not found.", 404)
+    data = _data()
+    try:
+        n = int(data.get("labs_per_week"))
+    except (TypeError, ValueError):
+        raise ApiError("Labs per week must be a whole number.", 422,
+                       {"labs_per_week": "Enter a whole number."})
+    from backend.models import Config
+    cfg = Config.query.first()
+    max_days = len(cfg.day_list()) if cfg else 6
+    if not (1 <= n <= max_days):
+        raise ApiError(f"Labs per week must be between 1 and {max_days} "
+                       f"(at most one lab of a subject per group per day).", 422,
+                       {"labs_per_week": f"Between 1 and {max_days}."})
+    rows = TeachingAssignment.query.filter_by(subject_id=sid,
+                                              session_type="practical").all()
+    if not rows and not s.practical_hours_per_week:
+        raise ApiError("This isn't a lab subject (it has no lab groups assigned).", 422,
+                       {"labs_per_week": "Only lab subjects have labs."})
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
+    for a in rows:
+        a.periods_per_week = n * LAB_LENGTH
+        a.block_length = LAB_LENGTH
+        a.version = (a.version or 1) + 1
+    s.practical_hours_per_week = n * LAB_LENGTH
+    s.practical_block_length = LAB_LENGTH
+    db.session.commit()
+    groups = len(rows)
+    return jsonify({"ok": True, "labs_per_week": n,
+                    "message": (f"'{s.name}': {n} lab{'s' if n != 1 else ''} per week "
+                                f"for each of {groups} lab group{'s' if groups != 1 else ''}. "
+                                f"Generate the timetable again to apply.")})
 
 
 @academic_bp.route("/assignments", methods=["GET"])

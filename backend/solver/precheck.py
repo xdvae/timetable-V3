@@ -313,6 +313,21 @@ def run_precheck(sessions, rooms, faculty_unavailable, faculty_names,
                               lunch_window)
     failures += check_sections(sessions, section_labels, len(days),
                                num_periods, break_after, lunch_window)
+    # at most one lab of a subject per group per day
+    labs = defaultdict(int)
+    labels = {}
+    for s in sessions:
+        if s["session_type"] == "practical":
+            labs[s["assignment_id"]] += 1
+            labels[s["assignment_id"]] = s["group_label"]
+    for aid, n in labs.items():
+        if n > len(days):
+            failures.append(_fail(
+                "LABS_PER_WEEK",
+                f"'{labels[aid]}' has {n} labs a week of the same subject, but only "
+                f"{len(days)} working days (max one lab of a subject per group per day).",
+                "Lower 'Labs / week' for this subject on the Subjects page.",
+                group=labels[aid], labs_per_week=n, days=len(days)))
     return failures
 
 

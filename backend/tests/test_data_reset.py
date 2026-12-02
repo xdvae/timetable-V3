@@ -84,3 +84,28 @@ class TestLabHoursSplit(Errors6QBase):
         # 62 students -> 2 lab groups, each gets one 2-hour block per lab
         self.assertTrue(all(a.periods_per_week == 2 for a in rows))
         self.assertEqual(self.m.LabGroup.query.count(), 3)
+
+
+class TestLabsPerWeek(Errors6QBase):
+    def test_set_labs_per_week_updates_every_lab_group(self):
+        csv_text = (
+            "program,year_label,section,total_students,faculty_name,subject_code,"
+            "subject_name,session_type,periods_per_week,block_length\n"
+            "BTech,Sem 4,A,62,Dr Lab,L1,DB Lab,practical,4,2\n"
+            "BTech,Sem 4,A,62,Dr Th,T1,DB,theory,3,1\n"
+        )
+        self.client.post("/api/import/workload",
+                         data={"mode": "replace", "file": (io.BytesIO(csv_text.encode()), "w.csv")},
+                         content_type="multipart/form-data")
+        subs = {s["code"]: s for s in self.client.get("/api/subjects").get_json()["subjects"]}
+        self.assertTrue(subs["L1"]["is_lab"])
+        self.assertFalse(subs["T1"]["is_lab"])
+        self.assertEqual(subs["L1"]["labs_per_week"], 1)
+        r = self.client.post(f"/api/subjects/{subs['L1']['id']}/labs", json={"labs_per_week": 2})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        labs = self.m.TeachingAssignment.query.filter_by(session_type="practical").all()
+        self.assertEqual(len(labs), 2)
+        self.assertTrue(all(a.periods_per_week == 4 and a.block_length == 2 for a in labs))
+        # theory subject refuses
+        r = self.client.post(f"/api/subjects/{subs['T1']['id']}/labs", json={"labs_per_week": 1})
+        self.assertEqual(r.status_code, 422)

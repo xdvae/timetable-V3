@@ -224,3 +224,38 @@ class TestRoomPacking(unittest.TestCase):
         self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
         self.assertEqual({p["room_id"] for p in placements}, {1},
                          "should pack into the smallest single room")
+
+
+class TestLabRules(unittest.TestCase):
+    def _lab(self, aid, fid, group, section, labs):
+        return NS(id=aid, faculty_id=fid, subject_id=aid, session_type="practical",
+                  section_id=None, lab_group_id=group, periods_per_week=2 * labs,
+                  block_length=2, specialization_id=None,
+                  lab_group=NS(id=group, name=f"G{group}", student_count=20, section_id=section),
+                  group_size=lambda: 20, group_label=lambda g=group: f"G{g}",
+                  group_key=lambda g=group: f"labgroup:{g}")
+
+    def test_two_labs_of_a_subject_land_on_different_days(self):
+        status, placements, _ = run_scheduler(
+            [self._lab(1, 1, 1, 1, 2)], [_room(1, "lab", 40, 40)], {}, DAYS[:5], 7,
+            None, None, time_limit_seconds=10)
+        self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual(len({p["day"] for p in placements}), 2)
+
+    def test_groups_rotate_through_different_labs_in_parallel(self):
+        # section 1 has G1, G2; two lab subjects with different teachers.
+        a = [self._lab(1, 1, 1, 1, 1), self._lab(2, 2, 2, 1, 1),   # subj A: G1, G2
+             self._lab(3, 3, 1, 1, 1), self._lab(4, 4, 2, 1, 1)]   # subj B: G1, G2
+        a[1].subject_id = a[0].subject_id = 10
+        a[2].subject_id = a[3].subject_id = 20
+        rooms = [_room(1, "lab", 40, 40), _room(2, "lab", 41, 41)]
+        status, placements, _ = run_scheduler(a, rooms, {}, DAYS[:5], 7, None, None,
+                                              time_limit_seconds=15)
+        self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
+        slots = {}
+        for p in placements:
+            slots.setdefault((p["day"], p["start_period"]), []).append(p["assignment_id"])
+        # 4 group-labs in exactly 2 shared time slots: G1 and G2 in parallel
+        self.assertEqual(len(slots), 2)
+        for ids in slots.values():
+            self.assertEqual(len(ids), 2)
