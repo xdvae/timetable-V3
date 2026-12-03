@@ -119,6 +119,11 @@ class Section(db.Model):
     # "home room" preference for ordinary theory classes. Nullable so no
     # existing section is affected; never a reservation (see Phase 6B §8).
     preferred_theory_room_id = db.Column(db.Integer, db.ForeignKey("room.id"), nullable=True)
+    # An elective/track class: its students also belong to the regular
+    # classes of the same program+year, so it can never overlap them (but
+    # different electives of that year may run at the same time).
+    is_elective = db.Column(db.Boolean, nullable=False, default=False,
+                            server_default=db.false())
 
     enrollment = db.relationship("Enrollment", lazy="selectin")
     preferred_theory_room = db.relationship("Room", lazy="selectin")

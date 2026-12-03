@@ -104,6 +104,29 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
     return status, placements, message
 
 
+def _memory_limit_bytes():
+    """Memory this process may use: the container (cgroup) limit if any,
+    else physical RAM. None when unknown."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = open(path).read().strip()
+            if raw.isdigit() and int(raw) < (1 << 50):
+                return int(raw)
+        except OSError:
+            pass
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _default_workers():
+    """2 CP-SAT workers when memory allows (much faster on big, tight
+    timetables), 1 on small servers (each worker needs ~250-400 MB)."""
+    mem = _memory_limit_bytes()
+    return 2 if mem is None or mem >= 1536 * 1024 * 1024 else 1
+
+
 def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
                   break_after, max_consecutive, time_limit_seconds=30,
                   locked_placements=None, specialization_data=None,
@@ -130,10 +153,13 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
                                    allow_unplaced=allow_unplaced, **common)
     t0 = time.monotonic()
     left = lambda: time_limit_seconds - (time.monotonic() - t0)
+    dbg = os.environ.get("SOLVER_DEBUG") == "1"
     choice = {}
     st1, pl1, msg1 = _run_scheduler_core(
         *args, max(5, time_limit_seconds * 0.6), allow_unplaced=False,
         objective_mode="none", choice_out=choice, stall_seconds=0, **common)
+    if dbg:
+        print(f"[phased] phase1 {st1} placed={len(pl1)} t={time.monotonic()-t0:.1f}s {msg1!s:.200}", flush=True)
     if st1 not in ("OPTIMAL", "FEASIBLE"):
         if st1 in ("NO_SESSIONS", "MODEL_INVALID") or not allow_unplaced:
             if st1 == "UNKNOWN" and left() > 5 and not allow_unplaced:
@@ -145,6 +171,8 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
         st1, pl1, msg1 = _run_scheduler_core(
             *args, max(5, left() * 0.7), allow_unplaced=True,
             objective_mode="place", choice_out=choice, **common)
+        if dbg:
+            print(f"[phased] place {st1} placed={len(pl1)} t={time.monotonic()-t0:.1f}s {msg1!s:.200}", flush=True)
         if st1 not in ("OPTIMAL", "FEASIBLE", "PARTIAL") or left() < 4:
             return st1, pl1, msg1
         st2, pl2, msg2 = _run_scheduler_core(
@@ -610,7 +638,13 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                 if choice is None:
                     continue
                 for o in opts:
-                    model.AddHint(x[(s_idx,) + tuple(o)], 1 if tuple(o) == tuple(choice) else 0)
+                    is_choice = tuple(o) == tuple(choice)
+                    model.AddHint(x[(s_idx,) + tuple(o)], 1 if is_choice else 0)
+                    if objective_mode == "place" and allow_unplaced and not is_choice:
+                        # Best-effort fallback: keep each greedy placement or
+                        # drop it; only greedy-unplaced classes may move. A
+                        # small model that always yields a timetable fast.
+                        model.Add(x[(s_idx,) + tuple(o)] == 0)
             hint_complete = len(hint) == len(sessions)
             if os.environ.get("SOLVER_DEBUG"):
                 print(f"[solver] greedy placed {len(hint)}/{len(sessions)} in "
@@ -623,18 +657,20 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
     solver.parameters.max_time_in_seconds = time_limit_seconds
     if os.environ.get("SOLVER_LOG") == "1":
         solver.parameters.log_search_progress = True
-    if hint_complete:
-        # Make CP-SAT try the hinted assignment first; it is still fully
-        # validated against every constraint.
-        solver.parameters.repair_hint = True
+    # (repair_hint is applied below, single-worker only)
     # Each CP-SAT worker costs ~250 MB on a campus-sized model; one worker
     # plus the greedy warm start fits a 512 MB server and still finishes in
     # seconds. Raise SOLVER_MAX_WORKERS on bigger machines for more polish.
     try:
-        max_workers = int(os.environ.get("SOLVER_MAX_WORKERS", "1") or 1)
+        max_workers = int(os.environ.get("SOLVER_MAX_WORKERS") or _default_workers())
     except ValueError:
-        max_workers = 1
+        max_workers = _default_workers()
     solver.parameters.num_search_workers = max(1, max_workers)
+    # repair_hint makes one worker start from the hinted timetable. OR-Tools
+    # aborts the whole process ("fixed_search != nullptr") if it is combined
+    # with several workers, so only use it single-threaded.
+    if (hint_complete or hint_choice) and solver.parameters.num_search_workers == 1:
+        solver.parameters.repair_hint = True
     # Stop as soon as the solution is provably within the gap of optimal
     # instead of burning the whole time limit proving optimality. The
     # objective is time-compactness, so a ~1% gap is invisible to users.
@@ -644,8 +680,6 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         gap = 0.01
     if gap > 0:
         solver.parameters.relative_gap_limit = gap
-    if hint_choice:
-        solver.parameters.repair_hint = True
     status = _solve_with_stall_stop(solver, model, stall_seconds)
 
     if status == cp_model.INFEASIBLE:

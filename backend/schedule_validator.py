@@ -73,6 +73,8 @@ class ScheduleSnapshot:
     assignment_spec: Dict[int, int] = field(default_factory=dict)
     spec_section_occ: Dict = field(default_factory=dict)
     spec_theory_occ: Dict = field(default_factory=dict)
+    # section_id -> (enrollment_id, is_elective): electives vs regular classes
+    section_cohort: Dict[int, tuple] = field(default_factory=dict)
 
 
 def _group_info(session_type: str, section_id, section_name: str, section_size: int,
@@ -165,6 +167,10 @@ def build_snapshot(days: List[str], num_periods: int, break_after: Optional[int]
                 t.strip() for t in (getattr(f, "unavailable_slots", "") or "").split(",")
                 if t.strip()}
     sec_by_id = {s.id: s for s in sections}
+    for s_ in sections:
+        enr = getattr(s_, "enrollment_id", None)
+        if enr is not None:
+            snap.section_cohort[s_.id] = (enr, bool(getattr(s_, "is_elective", False)))
     for lg in lab_groups:
         snap.labgroup_section[lg.id] = lg.section_id
     # Phase 6F: spec membership totals + section sets.
@@ -520,7 +526,60 @@ def validate_candidate(snap: ScheduleSnapshot, *, session_type: str, group_key: 
                                     faculty_id=faculty_id, faculty_name=faculty_name,
                                     group_label=group_label, day=day,
                                     start_period=start_period, length=length))
+    failures.extend(_elective_failures(snap, group_key=group_key,
+                                       parent_section_key=parent_section_key,
+                                       group_label=group_label, day=day,
+                                       start_period=start_period, length=length,
+                                       editing_class_id=editing_class_id))
     return failures
+
+
+def _owner_section_id(snap: ScheduleSnapshot, group_key, parent_section_key):
+    key = parent_section_key or group_key or ""
+    if key.startswith("section:"):
+        try:
+            return int(key.split(":", 1)[1])
+        except ValueError:
+            return None
+    if key.startswith("labgroup:"):
+        try:
+            return snap.labgroup_section.get(int(key.split(":", 1)[1]))
+        except ValueError:
+            return None
+    return None
+
+
+def _elective_failures(snap: ScheduleSnapshot, *, group_key, parent_section_key,
+                       group_label, day, start_period, length,
+                       editing_class_id=None) -> List[rules.RuleResult]:
+    """An elective class may not overlap a regular class of the same
+    program+year (and vice versa): the students are in both."""
+    if not snap.section_cohort:
+        return []
+    me = snap.section_cohort.get(_owner_section_id(snap, group_key, parent_section_key))
+    if me is None:
+        return []
+    cohort, elective = me
+    if not any(c == cohort and e != elective for c, e in snap.section_cohort.values()):
+        return []
+    span = set(rules.covers(start_period, length))
+    for cid, cl in snap.classes.items():
+        if cid == editing_class_id or cl["day"] != day:
+            continue
+        if not span & set(rules.covers(cl["start_period"], cl["length"])):
+            continue
+        info = snap.assignments.get(cl["assignment_id"]) or {}
+        other = snap.section_cohort.get(
+            _owner_section_id(snap, info.get("group_key"), info.get("parent_section_key")))
+        if other and other[0] == cohort and other[1] != elective:
+            what = "a regular class of the same year" if elective else "an elective of the same year"
+            return [rules.RuleResult(
+                ok=False, code="ELECTIVE_CLASH",
+                message=f"{group_label} would overlap {info.get('group_label', '?')} "
+                        f"({what}) on {day}; elective students attend both.",
+                details={"day": day, "start_period": start_period,
+                         "conflicting_class_id": cid})]
+    return []
 
 
 def _section_busy_periods(snap: ScheduleSnapshot, section_key: str, day: str) -> Set[int]:

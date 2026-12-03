@@ -260,11 +260,21 @@ def api_schedule_run():
 
     from types import SimpleNamespace
 
+    def _owner_section(a):
+        if getattr(a, "specialization_id", None) is not None:
+            return None
+        if a.session_type == "practical" and getattr(a, "lab_group", None) is not None:
+            return a.lab_group.section
+        return a.section
+
     def _snapshot_assignment(a):
         sz = a.group_size()
         lbl = a.group_label()
         key = a.group_key()
+        owner = _owner_section(a)
         return SimpleNamespace(
+            cohort_id=owner.enrollment_id if owner is not None else None,
+            is_elective=bool(getattr(owner, "is_elective", False)) if owner is not None else False,
             id=a.id,
             faculty_id=a.faculty_id,
             subject_id=a.subject_id,

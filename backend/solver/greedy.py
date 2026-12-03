@@ -43,6 +43,10 @@ class _State:
         self.theory = defaultdict(dict)   # (section_key, day) -> {period: idx}
         self.day_load = defaultdict(int)  # (group_key, day) -> periods
         self.placed: Dict[int, Tuple] = {}
+        # (cohort, "E"|"C", day, period) -> {idx}: electives vs regular classes
+        self.side = defaultdict(set)
+        self.elective_cohorts = {s.get("cohort") for s in sessions
+                                 if s.get("elective") and s.get("cohort") is not None}
         children = defaultdict(set)
         for s in sessions:
             if s.get("parent_section_key"):
@@ -101,6 +105,10 @@ class _State:
                 j = self.grp.get((k, d, p))
                 if j is not None:
                     out.add(j)
+            coh = s.get("cohort")
+            if coh in self.elective_cohorts:
+                other = "C" if s.get("elective") else "E"
+                out.update(self.side.get((coh, other, d, p), ()))
         if self.limit is not None:
             per = dict(self.fac_day[(s["faculty_id"], d)])
             for p in span:
@@ -131,6 +139,8 @@ class _State:
             self.fac_day[(s["faculty_id"], d)][p] = i
             if s["session_type"] == "theory" and s["group_key"].startswith("section:"):
                 self.theory[(s["group_key"], d)][p] = i
+            if s.get("cohort") in self.elective_cohorts:
+                self.side[(s["cohort"], "E" if s.get("elective") else "C", d, p)].add(i)
         self.day_load[(s["group_key"], d)] += s["length"]
         self.placed[i] = opt
 
@@ -143,6 +153,8 @@ class _State:
             self.grp.pop((s["group_key"], d, p), None)
             self.fac_day[(s["faculty_id"], d)].pop(p, None)
             self.theory[(s["group_key"], d)].pop(p, None)
+            if s.get("cohort") in self.elective_cohorts:
+                self.side[(s["cohort"], "E" if s.get("elective") else "C", d, p)].discard(i)
         self.day_load[(s["group_key"], d)] -= s["length"]
         return (d, st, r)
 

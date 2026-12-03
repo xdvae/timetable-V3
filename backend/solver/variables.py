@@ -28,6 +28,8 @@ def expand_sessions(assignments):
                 "group_label": a.group_label(),
                 "group_size": a.group_size(),
                 "parent_section_key": parent_section_key,
+                "cohort": getattr(a, "cohort_id", None),
+                "elective": bool(getattr(a, "is_elective", False)),
                 "length": length,
                 "seq": idx,
             })

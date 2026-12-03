@@ -94,6 +94,35 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
             if child_vars and parent_vars:
                 model.Add(sum(child_vars) + sum(parent_vars) <= 1)
 
+    # ---- Electives vs the regular classes of the same program+year ----
+    # Elective students also sit in the year's regular classes, so no
+    # elective (or its lab groups) may overlap any regular class (or its lab
+    # groups) of that year. Electives may run in parallel with each other.
+    elective_cohorts = {sess["cohort"] for sess in sessions
+                        if sess.get("elective") and sess.get("cohort") is not None}
+    if elective_cohorts:
+        side_occ = {}
+        for s_idx, sess in enumerate(sessions):
+            coh = sess.get("cohort")
+            if coh not in elective_cohorts:
+                continue
+            side = "E" if sess.get("elective") else "C"
+            for (d, start, r) in session_options[s_idx]:
+                var = x[(s_idx, d, start, r)]
+                for p in range(start, start + sess["length"]):
+                    side_occ.setdefault((coh, d, p, side), []).append(var)
+        for (coh, d, p, side), evars in side_occ.items():
+            if side != "E":
+                continue
+            cvars = side_occ.get((coh, d, p, "C"))
+            if not cvars:
+                continue
+            busy = model.NewBoolVar(f"elective_busy_{coh}_{d}_{p}")
+            for v in evars:
+                model.AddImplication(v, busy)
+            for v in cvars:
+                model.Add(v + busy <= 1)
+
     # ---- Phase 6F: specialization synchronization + section occupancy ----
     # Explicit equality (never hope independent choices coincide):
     # start(Cyber,i) = start(AI,i) = start(FullStack,i) and day equal,

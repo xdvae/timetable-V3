@@ -1,5 +1,6 @@
 """CSV import: rooms.csv and workload.csv -> DB records."""
 import csv
+import re
 import io
 import math
 from collections import defaultdict
@@ -95,6 +96,10 @@ def import_rooms_csv(file_storage, commit=True):
     return {"created": created, "updated": updated}, errors
 
 
+def _truthy(v):
+    return (v or "").strip().lower() in ("1", "y", "yes", "true", "elective")
+
+
 def import_workload_csv(file_storage, cfg, commit=True):
     text = file_storage.read().decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
@@ -118,6 +123,8 @@ def import_workload_csv(file_storage, cfg, commit=True):
         try:
             if (row.get("session_type") or "").strip().lower() != "practical":
                 continue
+            if (row.get("lab_group") or "").strip():
+                continue  # group-specific / whole-class labs don't size groups
             ppw = int(row["periods_per_week"])
             bl = max(1, int(row["block_length"]))
             key = (row["program"].strip(), row["year_label"].strip(), row["section"].strip())
@@ -181,7 +188,8 @@ def import_workload_csv(file_storage, cfg, commit=True):
         if not sec:
             sec = Section.query.filter_by(enrollment_id=enr.id, name=section_name).first()
             if not sec:
-                sec = Section(enrollment_id=enr.id, name=section_name, student_count=total_students)
+                sec = Section(enrollment_id=enr.id, name=section_name, student_count=total_students,
+                              is_elective=_truthy(row.get("elective")))
                 db.session.add(sec)
                 db.session.flush()
                 enr.total_students = (enr.total_students or 0) + total_students
@@ -197,6 +205,10 @@ def import_workload_csv(file_storage, cfg, commit=True):
                 cap = min_blocks_by_section.get((program_name, year_label, section_name))
                 if cap:
                     n_groups = max(1, min(n_groups, cap))
+                # Optional explicit 'lab_groups' column wins over the guess.
+                explicit = (row.get("lab_groups") or "").strip()
+                if explicit.isdigit() and int(explicit) >= 1:
+                    n_groups = min(int(explicit), max(1, sec.student_count))
                 sizes = _split_evenly(sec.student_count, n_groups)
                 groups = []
                 for gi, size in enumerate(sizes, start=1):
@@ -242,9 +254,40 @@ def import_workload_csv(file_storage, cfg, commit=True):
                 ))
                 counts["assignments"] += 1
         else:
+            target = (row.get("lab_group") or "").strip().lower()
+            if target in ("all", "whole", "section"):
+                # One shared lab for the whole class (all groups together).
+                exists = TeachingAssignment.query.filter_by(
+                    faculty_id=fac.id, subject_id=subj.id, session_type="practical",
+                    section_id=sec.id, lab_group_id=None).first()
+                if not exists:
+                    db.session.add(TeachingAssignment(
+                        faculty_id=fac.id, subject_id=subj.id, session_type="practical",
+                        section_id=sec.id, periods_per_week=periods_per_week,
+                        block_length=min(block_length, periods_per_week)))
+                    counts["assignments"] += 1
+                continue
+            groups = lab_groups_by_section[sec.id]
+            if target:
+                m = re.match(r"^(?:g|gp|group)?\s*(\d+)$", target)
+                idx = int(m.group(1)) - 1 if m else -1
+                if not 0 <= idx < len(groups):
+                    errors.append(f"Row {i}: lab_group '{row.get('lab_group')}' doesn't exist "
+                                  f"(this class has {len(groups)} lab group(s)).")
+                    continue
+                lg = groups[idx]
+                exists = TeachingAssignment.query.filter_by(
+                    faculty_id=fac.id, subject_id=subj.id, session_type="practical",
+                    lab_group_id=lg.id).first()
+                if not exists:
+                    db.session.add(TeachingAssignment(
+                        faculty_id=fac.id, subject_id=subj.id, session_type="practical",
+                        lab_group_id=lg.id, periods_per_week=periods_per_week,
+                        block_length=min(block_length, periods_per_week)))
+                    counts["assignments"] += 1
+                continue
             # Split the section's lab hours across its lab groups in whole
             # blocks (any odd remainder goes to the first group).
-            groups = lab_groups_by_section[sec.id]
             blocks = periods_per_week // block_length
             remainder = periods_per_week - blocks * block_length
             share = []
