@@ -17,6 +17,7 @@ function normalizeProfile(data) {
     full_name: data.full_name || email,
     role: data.role || "admin",
     is_active: data.is_active !== false,
+    offline: data.offline === true,
   };
 }
 
@@ -71,6 +72,9 @@ export function AuthProvider({ children }) {
 
     async function init() {
       if (!isSupabaseConfigured()) {
+        // Offline build (run_local.py): the local server needs no login.
+        const res = await hydrateFromBackend();
+        if (cancelled || res.status === "in") return;
         if (!cancelled) {
           setUser(null);
           setAuthError(
@@ -137,6 +141,7 @@ export function AuthProvider({ children }) {
   }, [hydrateFromBackend]);
 
   const logout = useCallback(async () => {
+    if (user?.offline) return; // offline: there is no account to sign out of
     try {
       if (isSupabaseConfigured()) {
         await supabase.auth.signOut();
@@ -148,7 +153,7 @@ export function AuthProvider({ children }) {
       setAuthError("");
       setStatus("out");
     }
-  }, []);
+  }, [user]);
 
   const role = user?.role || "viewer";
   const value = {

@@ -91,3 +91,6 @@ Desktop.ini
 *.temp
 *.orig
 *.rej
+
+# Offline mode data (run_local.py)
+/instance/

@@ -40,6 +40,10 @@ def _normalize_database_url(url: str) -> str:
     return url
 
 
+def _is_offline() -> bool:
+    return os.environ.get("OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
 def _is_testing_env() -> bool:
     flag = os.environ.get("TESTING", "").strip().lower()
     if flag in ("1", "true", "yes"):
@@ -130,6 +134,20 @@ def _auto_migrate(flask_app):
         flask_app.logger.exception("automatic database migration failed")
 
 
+def _auto_migrate_sqlite(path, flask_app):
+    """Offline mode: bring an older local database file up to date."""
+    import sqlite3
+    from backend import migrate as _mig
+    try:
+        con = sqlite3.connect(path)
+        try:
+            _mig.cmd_upgrade(con)
+        finally:
+            con.close()
+    except Exception:
+        flask_app.logger.exception("local database upgrade failed")
+
+
 def create_app(testing=None, database_url=None):
     """Application factory enforcing Supabase PostgreSQL outside of tests."""
     is_testing = _is_testing_env() if testing is None else bool(testing)
@@ -146,6 +164,15 @@ def create_app(testing=None, database_url=None):
                 "to a Supabase database."
             )
         db_url = _normalize_database_url(raw_url) if raw_url else "sqlite:///:memory:"
+    elif _is_offline():
+        # Offline mode: everything on this computer — a SQLite file, no
+        # Supabase, no login (one built-in local admin).
+        # (DATABASE_URL from an online .env is ignored on purpose.)
+        raw_url = os.environ.get("OFFLINE_DATABASE_URL", "").strip()
+        if not raw_url:
+            os.makedirs(os.path.join(_ROOT_DIR, "instance"), exist_ok=True)
+            raw_url = "sqlite:///" + os.path.join(_ROOT_DIR, "instance", "unischedule.db")
+        db_url = _normalize_database_url(raw_url)
     else:
         if not raw_url:
             raise RuntimeError(
@@ -169,8 +196,11 @@ def create_app(testing=None, database_url=None):
         }
     flask_app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
     init_db(flask_app)
+    flask_app.config["OFFLINE"] = bool(not is_testing and _is_offline())
     if db_url.startswith("postgresql") and os.environ.get("AUTO_MIGRATE", "1") != "0":
         _auto_migrate(flask_app)
+    elif flask_app.config["OFFLINE"] and db_url.startswith("sqlite:///"):
+        _auto_migrate_sqlite(db_url[len("sqlite:///"):], flask_app)
 
     lm = LoginManager()
     lm.init_app(flask_app)

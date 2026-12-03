@@ -1,5 +1,5 @@
 """Domain routes: auth."""
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import func
 
 from backend import errors as error_contract
@@ -107,6 +107,7 @@ def api_me():
         "role": user.role,
         "is_active": user.is_active,
         "username": user.email,
+        "offline": bool(current_app.config.get("OFFLINE")),
     })
 
 

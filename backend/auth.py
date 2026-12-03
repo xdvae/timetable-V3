@@ -105,6 +105,7 @@ def verify_supabase_jwt(token: str) -> dict:
 
 
 _ADMIN_EXISTS = False
+OFFLINE_USER_ID = "00000000-0000-4000-8000-000000000001"
 
 
 def current_app_testing() -> bool:
@@ -167,6 +168,19 @@ def resolve_authenticated_user():
     Returns ``None`` on success (with ``g.current_user`` set), or a Flask
     ``(response, status)`` error tuple if authentication/authorization fails.
     """
+    from flask import current_app as _app
+    if _app.config.get("OFFLINE") and getattr(g, "current_user", None) is None:
+        # Offline mode: no Supabase, no login — one built-in local admin.
+        profile = db.session.get(UserProfile, OFFLINE_USER_ID)
+        if profile is None:
+            profile = UserProfile(id=OFFLINE_USER_ID, email="admin@localhost",
+                                  full_name="Local admin", role="admin", is_active=True)
+            db.session.add(profile)
+            db.session.commit()
+        g.current_user = AuthenticatedUser(id=OFFLINE_USER_ID, email=profile.email,
+                                           full_name=profile.full_name, role="admin",
+                                           is_active=True)
+        return None
     if getattr(g, "current_user", None) is not None:
         if not getattr(g.current_user, "is_active", True):
             return error_contract.error_response(
