@@ -44,7 +44,7 @@ import { getFailures, safeMessage } from "@/lib/failures.js";
 import { emitOnSuccess, GENERATION_DOMAINS } from "@/lib/propagation.js";
 import { downloadExport, getScheduleStatus, getTimetableHome, getTimetableView, runScheduler } from "@/services/api/timetable.js";
 import { GenerationProgress } from "@/components/timetable/GenerationProgress.jsx";
-import { TimetableGrid } from "@/components/timetable/TimetableGrid.jsx";
+import { TimetableGrid, packLanes } from "@/components/timetable/TimetableGrid.jsx";
 import { TimetableLegend } from "@/components/timetable/TimetableLegend.jsx";
 import { filterDayRows, summarizeDayRows, todayAbbrev } from "@/components/timetable/timetable-helpers.js";
 
@@ -535,7 +535,7 @@ export function TimetableViewPage() {
   const visibleRows = filterDayRows(dayRows, dayFilter);
   const summary = summarizeDayRows(dayRows);
   const multiLaneDays = visibleRows
-    .filter((row) => (row.lanes?.length ?? 0) > 1)
+    .filter((row) => packLanes(row.lanes, periods.length).laneCount > 1)
     .map((row) => row.day);
   const filteredEmpty = !hasScheduledClasses(visibleRows);
   const todayShown = today != null && days.includes(today);
@@ -655,9 +655,8 @@ export function TimetableViewPage() {
             />
             {multiLaneDays.length > 0 ? (
               <p className="text-xs text-muted-foreground">
-                {multiLaneDays.join(", ")} {multiLaneDays.length === 1 ? "shows" : "show"} more than one
-                row because different sub-groups have genuinely simultaneous classes in different rooms —
-                not a conflict.
+                Classes in the same cell run at the same time for different students (G1/G2 lab groups or
+                different electives) in different rooms — not a conflict.
               </p>
             ) : null}
           </>

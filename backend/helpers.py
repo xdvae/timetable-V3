@@ -96,10 +96,18 @@ def cell_text_plain(sc):
 def get_view_classes(view, obj_id):
     q = ScheduledClass.query.join(TeachingAssignment)
     if view == "section":
+        # A regular class also sees the electives its students go to
+        # (electives of the same program+year), so the whole week is in
+        # one view.
+        ids = [obj_id]
+        sec = db.session.get(Section, obj_id)
+        if sec is not None and not getattr(sec, "is_elective", False):
+            ids += [s.id for s in Section.query.filter_by(
+                enrollment_id=sec.enrollment_id, is_elective=True).all()]
         q = q.filter(
-            (TeachingAssignment.section_id == obj_id) |
+            (TeachingAssignment.section_id.in_(ids)) |
             (TeachingAssignment.lab_group_id.in_(
-                db.session.query(LabGroup.id).filter(LabGroup.section_id == obj_id)
+                db.session.query(LabGroup.id).filter(LabGroup.section_id.in_(ids))
             ))
         )
     elif view == "faculty":

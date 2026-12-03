@@ -42,9 +42,11 @@ export function TimetableGrid({ periods, dayRows, labelledBy, today }) {
         ))}
       </div>
 
-      {/* One block per day; the day label spans that day's lanes. */}
+      {/* One block per day. Classes at the same time and length (e.g. G1
+          and G2 in different labs, or parallel electives) share one cell. */}
       {dayRows.map((row) => {
         const isToday = today != null && row.day === today;
+        const packed = packLanes(row.lanes, periodCount);
         return (
           <div
             key={row.day}
@@ -59,7 +61,7 @@ export function TimetableGrid({ periods, dayRows, labelledBy, today }) {
                 "sticky left-0 z-10 flex items-center gap-1.5 bg-steel-tint px-2 py-2 text-sm font-semibold text-ink",
                 isToday && "bg-slate-200/70"
               )}
-              style={{ gridRow: `1 / span ${row.lanes.length}` }}
+              style={{ gridRow: `1 / span ${packed.laneCount}` }}
             >
               {row.day}
               {isToday ? (
@@ -68,8 +70,26 @@ export function TimetableGrid({ periods, dayRows, labelledBy, today }) {
                 </span>
               ) : null}
             </div>
-            {row.lanes.map((lane, laneIndex) => (
-              <LaneCells key={laneIndex} lane={lane} laneIndex={laneIndex} day={row.day} />
+            {packed.empties.map(({ col, lane }) => (
+              <div
+                key={`e-${lane}-${col}`}
+                role="gridcell"
+                aria-label={`${row.day} period ${col - 1}: no class`}
+                className="min-h-[4.5rem] bg-panel"
+                style={{ gridColumn: `${col} / span 1`, gridRow: lane + 1 }}
+              />
+            ))}
+            {packed.groups.map((group) => (
+              <div
+                key={`g-${group.lane}-${group.start}`}
+                role="gridcell"
+                className="flex min-h-[4.5rem] flex-col gap-1 bg-panel"
+                style={{ gridColumn: `${group.start} / span ${group.colspan}`, gridRow: group.lane + 1 }}
+              >
+                {group.classes.map((classInfo, i) => (
+                  <TimetableClassBlock key={classInfo?.id ?? i} classInfo={classInfo} />
+                ))}
+              </div>
             ))}
           </div>
         );
@@ -78,35 +98,39 @@ export function TimetableGrid({ periods, dayRows, labelledBy, today }) {
   );
 }
 
-function LaneCells({ lane, laneIndex, day }) {
-  return (
-    <>
-      {lane.map((cell, cellIndex) => {
-        // Lane cells tile the period range contiguously (server-side
-        // guarantee), so each cell starts after the previous colspans.
-        const start = 2 + lane.slice(0, cellIndex).reduce((sum, prior) => sum + prior.colspan, 0);
-        if (cell.empty) {
-          return (
-            <div
-              key={cellIndex}
-              role="gridcell"
-              aria-label={`${day} lane ${laneIndex + 1} period ${start - 1}: no class`}
-              className="min-h-[4.5rem] bg-panel"
-              style={{ gridColumn: `${start} / span ${cell.colspan}`, gridRow: laneIndex + 1 }}
-            />
-          );
-        }
-        return (
-          <div
-            key={cellIndex}
-            role="gridcell"
-            className={cn("min-h-[4.5rem] bg-panel")}
-            style={{ gridColumn: `${start} / span ${cell.colspan}`, gridRow: laneIndex + 1 }}
-          >
-            <TimetableClassBlock classInfo={cell.class} />
-          </div>
-        );
-      })}
-    </>
-  );
+/**
+ * Re-pack the server's lanes: classes with the same start and length share
+ * one cell; remaining overlaps get as few extra rows as possible.
+ */
+export function packLanes(lanes, periodCount) {
+  const byKey = new Map();
+  for (const lane of lanes ?? []) {
+    let start = 2;
+    for (const cell of lane ?? []) {
+      if (!cell.empty && cell.class) {
+        const key = `${start}:${cell.colspan}`;
+        if (!byKey.has(key)) byKey.set(key, { start, colspan: cell.colspan, classes: [] });
+        byKey.get(key).classes.push(cell.class);
+      }
+      start += cell.colspan;
+    }
+  }
+  const groups = [...byKey.values()].sort((a, b) => a.start - b.start || b.colspan - a.colspan);
+  const laneEnds = [];
+  for (const g of groups) {
+    let lane = laneEnds.findIndex((end) => end <= g.start);
+    if (lane === -1) {
+      lane = laneEnds.length;
+      laneEnds.push(0);
+    }
+    laneEnds[lane] = g.start + g.colspan;
+    g.lane = lane;
+  }
+  const laneCount = Math.max(1, laneEnds.length);
+  const covered = new Set();
+  for (const g of groups) for (let c = g.start; c < g.start + g.colspan; c++) covered.add(`${g.lane}:${c}`);
+  const empties = [];
+  for (let lane = 0; lane < laneCount; lane++)
+    for (let col = 2; col < 2 + periodCount; col++) if (!covered.has(`${lane}:${col}`)) empties.push({ col, lane });
+  return { groups, empties, laneCount };
 }
