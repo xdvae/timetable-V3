@@ -52,7 +52,22 @@ def build_frontend():
     subprocess.run([npm, "run", "build"], cwd=FRONTEND, check=True, env=env)
 
 
+def check_requirements():
+    missing = []
+    for mod in ("flask", "flask_sqlalchemy", "ortools", "dotenv", "openpyxl", "jwt"):
+        try:
+            __import__(mod)
+        except ImportError:
+            missing.append(mod)
+    if missing:
+        sys.exit(
+            "\nMissing Python packages (" + ", ".join(missing) + ") for this Python:\n  "
+            + sys.executable + "\n\nInstall them with:\n  " + f'"{sys.executable}" -m pip install -r requirements.txt'
+            + "\n\n(Or on Windows just double-click start_offline.bat — it does everything.)\n")
+
+
 def main():
+    check_requirements()
     os.environ["OFFLINE"] = "1"
     os.environ.setdefault("SOLVER_TIME_LIMIT", "120")
     for k in ("DATABASE_URL", "SUPABASE_URL", "SUPABASE_JWT_SECRET"):
