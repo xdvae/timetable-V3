@@ -43,6 +43,7 @@ from backend.routes.common import (
 )
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import os
 import uuid
 from backend import api_routes as api_facade
 from backend import helpers as _helpers
@@ -124,9 +125,9 @@ _GENERATION_THREADS = ThreadPoolExecutor(max_workers=2)
 def _solver_time_limit():
     import os
     try:
-        return max(5, min(600, int(os.environ.get("SOLVER_TIME_LIMIT", "30"))))
+        return max(5, min(600, int(os.environ.get("SOLVER_TIME_LIMIT", "120"))))
     except ValueError:
-        return 30
+        return 120
 
 
 def _solver_run_json(run):
@@ -149,6 +150,57 @@ def _parse_result(raw):
         return _json.loads(raw)
     except ValueError:
         return None
+
+
+@timetable_bp.route("/schedule/quick-fix", methods=["POST"])
+@require_role("admin")
+def api_schedule_quick_fix():
+    """Apply one of the choices offered with a 'can't fit' problem."""
+    data = request.get_json(silent=True) or {}
+    action = data.get("action") or {}
+    kind = action.get("type")
+    cfg = Config.query.first()
+    if kind == "add_rooms":
+        rtype = "lab" if action.get("room_type") == "lab" else "theory"
+        try:
+            count = max(1, min(10, int(action.get("count", 1))))
+            cap = max(1, min(500, int(action.get("capacity", 40))))
+        except (TypeError, ValueError):
+            raise ApiError("Invalid room request.", 422)
+        names = {r.name for r in Room.query.all()}
+        made, i = [], 1
+        while len(made) < count:
+            name = f"TBA{i}"
+            i += 1
+            if name in names:
+                continue
+            db.session.add(Room(name=name, room_type=rtype, capacity=cap,
+                                equipment_count=cap if rtype == "lab" else None))
+            made.append(name)
+        db.session.commit()
+        return jsonify({"ok": True, "message": f"Added placeholder {rtype} room(s): "
+                        f"{', '.join(made)}. Generate the timetable again."})
+    if kind == "set_max_consecutive":
+        try:
+            v = max(1, min(12, int(action.get("value"))))
+        except (TypeError, ValueError):
+            raise ApiError("Invalid value.", 422)
+        cfg.max_consecutive_teaching = v
+        db.session.commit()
+        return jsonify({"ok": True, "message": f"Teachers may now teach {v} periods in a row. "
+                        "Generate the timetable again."})
+    if kind == "add_day":
+        day = str(action.get("day") or "")
+        order = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        if day not in order:
+            raise ApiError("Invalid day.", 422)
+        cur = cfg.day_list()
+        if day not in cur:
+            cfg.working_days = ",".join(d for d in order if d in cur or d == day)
+            db.session.commit()
+        return jsonify({"ok": True, "message": f"{day} is now a working day. "
+                        "Generate the timetable again."})
+    raise ApiError("Unknown fix.", 422)
 
 
 @timetable_bp.route("/schedule/status", methods=["GET"])
@@ -239,13 +291,30 @@ def api_schedule_run():
     # ids (room deleted after configuration) are dropped by the
     # scheduler normalizer; a missing column on legacy databases means
     # no preferences at all.
+    # Every regular class gets a home room automatically (v8 rule: its
+    # theory always happens there); set ones are kept, new ones are saved
+    # so they show on the Sections page and stay stable between runs.
     try:
+        from backend.home_rooms import plan_home_rooms
+        _secs = Section.query.all()
+        _th = {}
+        for a in assignments:
+            if a.session_type == "theory" and a.section_id and not getattr(a, "specialization_id", None):
+                _th[a.section_id] = _th.get(a.section_id, 0) + (a.periods_per_week or 0)
+        if os.environ.get("AUTO_HOME_ROOMS", "1") != "0":
+            for sid, rid in plan_home_rooms(_secs, _th, rooms,
+                                            len(days) * len(periods)).items():
+                sec = db.session.get(Section, sid)
+                if sec is not None and sec.preferred_theory_room_id is None:
+                    sec.preferred_theory_room_id = rid
+            db.session.flush()
         preferred_theory_rooms = {
             s.id: s.preferred_theory_room_id
-            for s in Section.query.all()
+            for s in _secs
             if getattr(s, "preferred_theory_room_id", None) is not None
         }
     except Exception:
+        current_app.logger.exception("home room planning failed")
         preferred_theory_rooms = {}
 
     # Phase 6J: faculty custom preferences enter the solver the same way
@@ -322,13 +391,15 @@ def api_schedule_run():
             days, len(periods),
             cfg.effective_break_after(),
             cfg.max_consecutive_teaching,
-            lunch_window=cfg.lunch_window_list())
+            lunch_window=[] if cfg.lunch_is_soft() else cfg.lunch_window_list())
     except Exception:  # never let the pre-check itself block generation
         current_app.logger.exception("schedule precheck crashed")
         _pre_failures = []
     import os as _os0
     import sys as _sys0
-    best_effort = (_os0.environ.get("SOLVER_BEST_EFFORT", "1") != "0"
+    # Only a complete timetable is saved unless best-effort is switched on
+    # (SOLVER_BEST_EFFORT=1 saves partial timetables with a list of gaps).
+    best_effort = (_os0.environ.get("SOLVER_BEST_EFFORT", "0") == "1"
                    and not current_app.config.get("TESTING", False)
                    and "pytest" not in _sys0.modules)
     if _pre_failures and not best_effort:
@@ -362,6 +433,7 @@ def api_schedule_run():
         preferred_theory_rooms=preferred_theory_rooms,
         faculty_preferences=faculty_pref_rows,
         lunch_window=cfg.lunch_window_list(),
+        lunch_soft=cfg.lunch_is_soft(),
         allow_unplaced=best_effort,
     )
     explanations = _pre_failures if best_effort else []

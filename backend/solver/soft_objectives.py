@@ -124,7 +124,8 @@ def placement_objective_cost(session, day, start, room_id, time_scale,
 
 def build_objective(model, sessions, session_options, x, rooms, days,
                     num_periods, preferred_theory_rooms, faculty_preferences,
-                    unplaced_ok=None, room_capacity=None, pack_rooms=False):
+                    unplaced_ok=None, room_capacity=None, pack_rooms=False,
+                    lunch_skips=None):
     preferred_map = normalize_preferred_rooms(preferred_theory_rooms, rooms)
     faculty_map = normalize_faculty_preferences(
         faculty_preferences, days, num_periods)
@@ -202,13 +203,22 @@ def build_objective(model, sessions, session_options, x, rooms, days,
     # placing one session can add at most `length` blocked periods
     rot_session_max = rot_unit * 4
 
+    # 'Preferred' lunch: a skipped lunch costs more than any compactness,
+    # room-packing or lab-rotation gain, so lunch is only skipped when the
+    # timetable can't fit otherwise.
+    lunch_w = 0
+    if lunch_skips:
+        lunch_w = ((num_periods + 1) * time_scale + 4
+                   + (2 * room_unit + 2000 if room_unit else 0) + rot_session_max) * 2
+        objective_terms.extend(lunch_w * b for b in lunch_skips)
     if unplaced_ok:
         # Best-effort mode: leaving a session out costs more than anything
         # placing it could cost (it may open at most one more room, plus
         # its compactness/preferences), so the optimum always places as
         # many periods as physically fit, then packs rooms, then compacts.
         worst = ((num_periods + 1) * time_scale + 4
-                 + (2 * room_unit + 2000 if room_unit else 0) + rot_session_max)
+                 + (2 * room_unit + 2000 if room_unit else 0) + rot_session_max
+                 + lunch_w * 4)
         for s_idx in unplaced_ok:
             sess = sessions[s_idx]
             penalty = worst * max(1, sess["length"]) * 4

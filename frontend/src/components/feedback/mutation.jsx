@@ -1,4 +1,10 @@
+import { useState } from "react";
 import { TriangleAlert } from "lucide-react";
+import { useInRouterContext, useNavigate } from "react-router";
+
+import { useMutation } from "@/hooks/use-mutation.js";
+import { useToast } from "@/hooks/use-toast.js";
+import { applyQuickFix } from "@/services/api/timetable.js";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert.jsx";
 import { Button } from "@/components/ui/button.jsx";
@@ -44,6 +50,67 @@ export function MutationError({ error }) {
  * (day/period/class IDs) stays secondary. Only fields that exist are shown.
  * Plain-string entries (e.g. CSV row problems) render verbatim.
  */
+/**
+ * Choices offered with a problem (from the backend's details.options):
+ * one-click fixes run through /api/schedule/quick-fix, links open the page
+ * where the user can make the change themselves.
+ */
+function FailureOptions({ options }) {
+  const inRouter = useInRouterContext();
+  if (!Array.isArray(options) || options.length === 0) return null;
+  return inRouter ? <RoutedFailureOptions options={options} /> : (
+    <FailureOptionButtons options={options} navigate={(to) => window.location.assign(to)} />
+  );
+}
+
+function RoutedFailureOptions({ options }) {
+  const navigate = useNavigate();
+  return <FailureOptionButtons options={options} navigate={navigate} />;
+}
+
+function FailureOptionButtons({ options, navigate }) {
+  const toast = useToast();
+  const [done, setDone] = useState({});
+  const { execute, isSubmitting } = useMutation((action) => applyQuickFix(action));
+
+  async function choose(option, index) {
+    const action = option?.action || {};
+    if (action.type === "link") {
+      navigate(action.to);
+      return;
+    }
+    const res = await execute(action);
+    if (res.ok) {
+      setDone((d) => ({ ...d, [index]: true }));
+      toast.success(res.data?.message || "Done. Generate the timetable again.");
+    } else if (res.error) {
+      toast.error(res.error.message || "That fix couldn't be applied.");
+    }
+  }
+
+  return (
+    <div className="mt-2 grid gap-1.5">
+      <p className="text-xs font-semibold">What you can do:</p>
+      {options.map((option, index) => (
+        <div key={index} className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={option?.action?.type === "link" ? "outline" : "default"}
+            disabled={isSubmitting || done[index]}
+            onClick={() => choose(option, index)}
+          >
+            {done[index] ? "Done ✓" : safeMessage(option?.label, "Apply")}
+          </Button>
+          {option?.description ? (
+            <span className="text-xs opacity-80">{safeMessage(option.description, "")}</span>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function FailureList({ failures, title }) {
   if (!failures || failures.length === 0) return null;
   return (
@@ -70,6 +137,7 @@ export function FailureList({ failures, title }) {
                 {typeof failure?.details?.fix === "string" && failure.details.fix ? (
                   <p className="mt-0.5 text-xs font-medium">How to fix: {safeMessage(failure.details.fix, "")}</p>
                 ) : null}
+                <FailureOptions options={failure?.details?.options} />
               </li>
             );
           })}

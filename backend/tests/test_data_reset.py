@@ -173,3 +173,95 @@ class TestElectiveSolver(unittest.TestCase):
             slots.setdefault(p["start_period"], set()).add(p["assignment_id"] in (3, 4))
         for kinds in slots.values():
             self.assertEqual(len(kinds), 1, slots)  # never elective + regular together
+
+
+class TestAutoSectionsAndGroups(Errors6QBase):
+    def test_blank_section_splits_year_and_groups_by_40(self):
+        csv_text = (
+            "program,year_label,section,total_students,faculty_name,subject_code,"
+            "subject_name,session_type,periods_per_week,block_length\n"
+            "BCA,Sem 5,,230,Dr A,T1,Theory,theory,3,1\n"
+            "BCA,Sem 5,,230,Dr B,L1,Lab,practical,2,2\n"
+        )
+        r = self.client.post("/api/import/workload",
+                             data={"mode": "replace", "file": (io.BytesIO(csv_text.encode()), "w.csv")},
+                             content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        m = self.m
+        secs = (m.Section.query.join(m.Enrollment).filter(m.Enrollment.year_label == "Sem 5")
+                .order_by(m.Section.name).all())
+        self.assertEqual([(s.name, s.student_count) for s in secs], [("A", 77), ("B", 77), ("C", 76)])
+        for s in secs:
+            groups = m.LabGroup.query.filter_by(section_id=s.id).all()
+            self.assertEqual(len(groups), 2)
+            self.assertTrue(all(g.student_count <= 40 for g in groups))
+        labs = m.TeachingAssignment.query.filter_by(session_type="practical").all()
+        self.assertEqual(len(labs), 6)  # every group gets its own 2-hour lab
+        self.assertTrue(all(a.periods_per_week == 2 for a in labs))
+
+
+class TestHomeRoomPlan(unittest.TestCase):
+    def test_every_class_gets_a_room_that_fits_sharing_only_when_needed(self):
+        from types import SimpleNamespace as NS
+        from backend.home_rooms import plan_home_rooms
+        secs = [NS(id=i, student_count=n, is_elective=e, preferred_theory_room_id=None)
+                for i, n, e in [(1, 75, False), (2, 70, False), (3, 35, False), (4, 30, True)]]
+        rooms = [NS(id=10, room_type="theory", capacity=80), NS(id=11, room_type="theory", capacity=40),
+                 NS(id=12, room_type="lab", capacity=40)]
+        plan = plan_home_rooms(secs, {1: 12, 2: 10, 3: 8, 4: 3}, rooms, 35)
+        self.assertEqual(plan[3], 11)          # small class -> small room
+        self.assertEqual(plan[1], 10)          # big class -> big room
+        self.assertEqual(plan[2], 10)          # shares the only big room (12+10 <= 28)
+        self.assertNotIn(4, plan)              # electives get none
+
+
+class TestPrecheckOptionsAndQuickFix(Errors6QBase):
+    def test_options_attached(self):
+        from backend.solver.precheck import attach_options
+        f = attach_options([{"code": "ROOM_SHORTAGE", "message": "x",
+                             "details": {"room_type": "lab", "extra_rooms_needed": 2, "capacity": 40}},
+                            {"code": "FACULTY_OVERLOAD", "message": "y", "details": {"faculty": "Ms X"}}],
+                           days=["Mon", "Tue", "Wed", "Thu", "Fri"], max_consecutive=3)
+        acts = [o["action"]["type"] for o in f[0]["details"]["options"]]
+        self.assertEqual(acts[0], "add_rooms")
+        self.assertIn("add_day", acts)
+        acts = [o["action"] for o in f[1]["details"]["options"]]
+        self.assertIn({"type": "set_max_consecutive", "value": 4}, acts)
+
+    def test_quick_fix_actions(self):
+        r = self.client.post("/api/schedule/quick-fix", json={"action": {
+            "type": "add_rooms", "room_type": "lab", "count": 2, "capacity": 40}})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        names = {x.name for x in self.m.Room.query.all()}
+        self.assertTrue({"TBA1", "TBA2"} <= names)
+        r = self.client.post("/api/schedule/quick-fix", json={"action": {
+            "type": "set_max_consecutive", "value": 4}})
+        self.assertEqual(self.m.Config.query.first().max_consecutive_teaching, 4)
+        r = self.client.post("/api/schedule/quick-fix", json={"action": {"type": "add_day", "day": "Sat"}})
+        self.assertIn("Sat", self.m.Config.query.first().day_list())
+
+
+class TestSoftLunch(unittest.TestCase):
+    def test_lunch_skipped_only_when_needed(self):
+        from types import SimpleNamespace as NS
+        from backend.solver.runner import run_scheduler
+
+        def th(aid, ppw):
+            return NS(id=aid, faculty_id=aid, subject_id=aid, session_type="theory",
+                      section_id=1, lab_group_id=None, periods_per_week=ppw, block_length=1,
+                      specialization_id=None, lab_group=None,
+                      group_size=lambda: 30, group_label=lambda: "S1",
+                      group_key=lambda: "section:1")
+        rooms = [NS(id=1, name="1", room_type="theory", capacity=60, equipment_count=None)]
+        # 1 day x 2 periods, both can be lunch, section needs both -> skip lunch
+        hard = run_scheduler([th(1, 1), th(2, 1)], rooms, {}, ["Mon"], 2, None, None,
+                             lunch_window=[0, 1], time_limit_seconds=10)
+        self.assertEqual(hard[0], "INFEASIBLE")
+        soft = run_scheduler([th(1, 1), th(2, 1)], rooms, {}, ["Mon"], 2, None, None,
+                             lunch_window=[0, 1], lunch_soft=True, time_limit_seconds=10)
+        self.assertIn(soft[0], ("OPTIMAL", "FEASIBLE"))
+        self.assertEqual(len(soft[1]), 2)
+        # with room to spare, lunch is kept (the free period lands in the window)
+        ok = run_scheduler([th(1, 1)], rooms, {}, ["Mon"], 3, None, None,
+                           lunch_window=[0, 1], lunch_soft=True, time_limit_seconds=10)
+        self.assertNotEqual({p["start_period"] for p in ok[1]} & {0, 1}, {0, 1})

@@ -65,3 +65,8 @@ export function downloadExport(view, id, fmt) {
 export function getScheduleStatus(opts) {
   return api.get("/api/schedule/status", opts);
 }
+
+/** Apply one of the choices offered with a "can't fit" problem. */
+export function applyQuickFix(action) {
+  return api.post("/api/schedule/quick-fix", { action });
+}

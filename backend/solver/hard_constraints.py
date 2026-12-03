@@ -13,7 +13,8 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                            locked_grp, locked_theory, locked_ids,
                            cohort_order, spec_section_union,
                            _locked_infeasible, room_capacity=None,
-                           lunch_window=None, allow_unplaced=False):
+                           lunch_window=None, allow_unplaced=False,
+                           lunch_soft=False, soft_out=None):
     for s_idx, sess in enumerate(sessions):
         opts = session_options[s_idx]
         if not opts and allow_unplaced and not is_spec_idx[s_idx]:
@@ -248,11 +249,16 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                     terms.extend(fac_occ.get((fid, d, p), []))
                     if (fid, d, p) in locked_fac:
                         const += 1
-                if const > need_free:
+                if const > need_free and not lunch_soft:
                     return _locked_infeasible(
                         f"locked blocks leave faculty {fid} no lunch period on {d}.")
                 if terms and len(terms) + const > need_free:
-                    model.Add(sum(terms) + const <= need_free)
+                    if lunch_soft:
+                        skip = model.NewBoolVar(f"nolunch_f{fid}_{d}")
+                        soft_out.append(skip)
+                        model.Add(sum(terms) + const <= need_free + skip)
+                    else:
+                        model.Add(sum(terms) + const <= need_free)
         # Sections: busy if the section, any of its lab groups, or a
         # specialization it takes is in class (lab groups may run in
         # parallel, so use one busy indicator per period).
@@ -296,11 +302,16 @@ def apply_hard_constraints(model, sessions, session_options, x, is_spec_idx,
                         for v in vars_p:
                             model.AddImplication(v, b)
                         busy_terms.append(b)
-                if const > need_free:
+                if const > need_free and not lunch_soft:
                     return _locked_infeasible(
                         f"locked blocks leave {sec_key} no lunch period on {d}.")
                 if busy_terms and len(busy_terms) + const > need_free:
-                    model.Add(sum(busy_terms) + const <= need_free)
+                    if lunch_soft:
+                        skip = model.NewBoolVar(f"nolunch_{sec_key}_{d}")
+                        soft_out.append(skip)
+                        model.Add(sum(busy_terms) + const <= need_free + skip)
+                    else:
+                        model.Add(sum(busy_terms) + const <= need_free)
 
     # ---- Faculty consecutive-teaching / break constraint ----
     # H12 (logical counterpart: schedule_rules.check_faculty_consecutive; the

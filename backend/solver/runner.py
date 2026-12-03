@@ -34,7 +34,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                   break_after, max_consecutive, time_limit_seconds=30,
                   locked_placements=None, specialization_data=None,
                   preferred_theory_rooms=None, faculty_preferences=None,
-                  lunch_window=None, allow_unplaced=False):
+                  lunch_window=None, allow_unplaced=False, lunch_soft=False):
     """Solve with identical rooms pooled, then assign concrete rooms.
 
     Rooms that are interchangeable for every rule (same type, capacity and
@@ -51,7 +51,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
             assignments, rooms, faculty_unavailable, days, num_periods,
             break_after, max_consecutive, time_limit_seconds,
             locked_placements, specialization_data, preferred_theory_rooms,
-            faculty_preferences, lunch_window=lunch_window,
+            faculty_preferences, lunch_window=lunch_window, lunch_soft=lunch_soft,
             allow_unplaced=allow_unplaced)
     pinned = {p.get("room_id") for p in (locked_placements or [])}
     pinned |= {rid for rid in (preferred_theory_rooms or {}).values() if rid is not None}
@@ -73,7 +73,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
         assignments, reps, faculty_unavailable, days, num_periods,
         break_after, max_consecutive, time_limit_seconds,
         locked_placements, specialization_data, preferred_theory_rooms,
-        faculty_preferences, room_capacity=capacity, lunch_window=lunch_window,
+        faculty_preferences, room_capacity=capacity, lunch_window=lunch_window, lunch_soft=lunch_soft,
         allow_unplaced=allow_unplaced)
     if status not in ("OPTIMAL", "FEASIBLE", "PARTIAL") or not placements:
         return status, placements, message
@@ -100,7 +100,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                     break_after, max_consecutive, time_limit_seconds,
                     locked_placements, specialization_data,
                     preferred_theory_rooms, faculty_preferences,
-                    lunch_window=lunch_window, allow_unplaced=allow_unplaced)
+                    lunch_window=lunch_window, lunch_soft=lunch_soft, allow_unplaced=allow_unplaced)
     return status, placements, message
 
 
@@ -131,7 +131,8 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
                   break_after, max_consecutive, time_limit_seconds=30,
                   locked_placements=None, specialization_data=None,
                   preferred_theory_rooms=None, faculty_preferences=None,
-                  room_capacity=None, lunch_window=None, allow_unplaced=False):
+                  room_capacity=None, lunch_window=None, allow_unplaced=False,
+                  lunch_soft=False):
     """Complete timetable first, polish second.
 
     Phase 1 solves only the hard rules (no objective) — CP-SAT finds a
@@ -145,7 +146,7 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
                   specialization_data=specialization_data,
                   preferred_theory_rooms=preferred_theory_rooms,
                   faculty_preferences=faculty_preferences,
-                  room_capacity=room_capacity, lunch_window=lunch_window)
+                  room_capacity=room_capacity, lunch_window=lunch_window, lunch_soft=lunch_soft)
     args = (assignments, rooms, faculty_unavailable, days, num_periods,
             break_after, max_consecutive)
     if os.environ.get("SOLVER_PHASED", "1") == "0":
@@ -156,7 +157,7 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
     dbg = os.environ.get("SOLVER_DEBUG") == "1"
     choice = {}
     st1, pl1, msg1 = _run_scheduler_core(
-        *args, max(5, time_limit_seconds * 0.6), allow_unplaced=False,
+        *args, max(5, time_limit_seconds * (0.6 if allow_unplaced else 0.85)), allow_unplaced=False,
         objective_mode="none", choice_out=choice, stall_seconds=0, **common)
     if dbg:
         print(f"[phased] phase1 {st1} placed={len(pl1)} t={time.monotonic()-t0:.1f}s {msg1!s:.200}", flush=True)
@@ -197,7 +198,7 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                         break_after, max_consecutive, time_limit_seconds=30,
                         locked_placements=None, specialization_data=None,
                         preferred_theory_rooms=None, faculty_preferences=None,
-                        room_capacity=None, lunch_window=None,
+                        room_capacity=None, lunch_window=None, lunch_soft=False,
                         allow_unplaced=False, objective_mode="full",
                         hint_choice=None, choice_out=None, stall_seconds=None):
     """
@@ -490,11 +491,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
     # whenever the section isn't using it.
     from backend.solver.soft_objectives import normalize_preferred_rooms
     _home = normalize_preferred_rooms(preferred_theory_rooms, rooms) if preferred_theory_rooms else {}
-    # A room set as home for several sections can't hold all of them at
-    # once, so for those it stays a preference (soft) rather than a pin.
-    from collections import Counter as _C
-    _shared = {rid for rid, n in _C(_home.values()).items() if n > 1}
-    _home = {sec: rid for sec, rid in _home.items() if rid not in _shared}
+    # A home room shared by two classes is still a pin for both: their
+    # theory just never overlaps (the room can hold one class at a time).
 
     for s_idx, sess in enumerate(sessions):
         rooms_ok = compatible_rooms(sess, rooms)
@@ -577,6 +575,7 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                     x[(s_idx, day, start, room.id)] = var
                     session_options[s_idx].append((day, start, room.id))
 
+    lunch_skips = []
     err = apply_hard_constraints(
         model, sessions, session_options, x, is_spec_idx,
         days, num_periods, break_after, max_consecutive,
@@ -584,7 +583,8 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         locked_group, locked_theory, locked_ids,
         cohort_order, spec_section_union,
         _locked_infeasible, room_capacity=room_capacity,
-        lunch_window=lunch_window, allow_unplaced=allow_unplaced,
+        lunch_window=lunch_window, lunch_soft=lunch_soft, allow_unplaced=allow_unplaced,
+        soft_out=lunch_skips,
     )
     if err is not None:
         return err
@@ -597,6 +597,7 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                          if allow_unplaced else None),
             room_capacity=room_capacity,
             pack_rooms=os.environ.get("SOLVER_PACK_ROOMS", "1") != "0",
+            lunch_skips=lunch_skips,
         )
     elif objective_mode == "start":
         # v8 objective only: earliest starts (compact days). Cheap.
@@ -607,6 +608,10 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
         model.Maximize(sum(sessions[i]["length"] * x[(i, d, st, r)]
                            for i in range(len(sessions))
                            for (d, st, r) in session_options[i]))
+    elif lunch_skips:
+        # Feasibility phase with 'preferred' lunch: still skip as few
+        # lunches as possible.
+        model.Minimize(sum(lunch_skips))
     # objective_mode == "none": pure feasibility (fastest)
 
     if hint_choice:

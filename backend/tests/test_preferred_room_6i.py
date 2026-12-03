@@ -239,11 +239,10 @@ class TestOccupiedFallback(unittest.TestCase):
         status, placements, _ = run_scheduler(
             a, _theory_rooms(), {}, ["Mon"], 1, None, None,
             time_limit_seconds=10, preferred_theory_rooms={1: 1, 2: 1})
-        self.assertIn(status, ("OPTIMAL", "FEASIBLE"))
-        self.assertEqual(len(placements), 2)
-        # Feasible with exactly one session in the shared preferred room
-        # (either section may win; no priority tiers in 6I.2).
-        self.assertEqual(sorted(p["room_id"] for p in placements), [1, 2])
+        # Home rooms are strict (department rule): both classes' theory must
+        # be in room 1, which holds one class at a time -> no timetable in a
+        # single period. The auto planner never shares a room this tightly.
+        self.assertEqual(status, "INFEASIBLE")
 
 
 class TestIncompatiblePreference(unittest.TestCase):

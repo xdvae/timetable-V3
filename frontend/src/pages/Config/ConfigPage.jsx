@@ -56,6 +56,10 @@ function ConfigInfoDrawer() {
       <InfoSpecCard title="Scheduling Rules" badge="Solver">
         <ul className="list-disc space-y-1.5 pl-4">
           <li>
+            <strong>Lunch where possible:</strong> like flexible lunch, but a few days may go without lunch when
+            that's the only way to fit every class.
+          </li>
+          <li>
             <strong>Flexible lunch:</strong> each teacher and each section keeps at least one free period inside the
             lunch window every day; the scheduler chooses which one.
           </li>
@@ -187,7 +191,7 @@ function ConfigForm({ initial, onSaved }) {
     const parsed = parsePeriods(initial.periods);
     return parsed.length ? parsed : [{ start: "09:00", end: "10:00" }];
   });
-  const [lunchMode, setLunchMode] = useState(initial.lunch_mode || "flexible");
+  const [lunchMode, setLunchMode] = useState(initial.lunch_mode || "preferred");
   const [lunchWindow, setLunchWindow] = useState(() => new Set(initial.lunch_window ?? [2, 3, 4]));
   const [breakAfter, setBreakAfter] = useState(
     initial.break_after_periods ? String(initial.break_after_periods) : "3"
@@ -292,6 +296,25 @@ function ConfigForm({ initial, onSaved }) {
 
   const described = (id, field) => (fieldErrors[field] ? `${id}-error` : undefined);
   const weekSlots = days.size * periods.length;
+
+  const lunchPicker = (
+    <>
+      <p className="mb-2 text-xs font-medium text-slate-600">Periods that can be lunch:</p>
+      <div className="flex flex-wrap gap-2">
+        {periods.map((p, i) => (
+          <CheckChip
+            key={i}
+            checked={lunchWindow.has(i)}
+            onChange={(on) => toggle(setLunchWindow, i, on)}
+            disabled={isSubmitting}
+          >
+            {periodLabel(p, i)}
+          </CheckChip>
+        ))}
+      </div>
+      <FieldError id="lunch_window-error" message={fieldErrors.lunch_window} />
+    </>
+  );
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -454,27 +477,25 @@ function ConfigForm({ initial, onSaved }) {
         <div className="grid gap-2.5" role="radiogroup" aria-label="Lunch break">
           <RadioCard
             name="lunch_mode"
+            value="preferred"
+            checked={lunchMode === "preferred"}
+            onChange={setLunchMode}
+            disabled={isSubmitting}
+            title="Lunch every day where possible (recommended)"
+            description="Everyone gets a free period in the lunch window each day, but lunch may be skipped on a few days when that's the only way to fit every class."
+          >
+            {lunchPicker}
+          </RadioCard>
+          <RadioCard
+            name="lunch_mode"
             value="flexible"
             checked={lunchMode === "flexible"}
             onChange={setLunchMode}
             disabled={isSubmitting}
-            title="Flexible (recommended)"
-            description="Every teacher and every section gets at least one free period in the lunch window each day — the scheduler picks whichever period fits best."
+            title="Lunch every day, always"
+            description="Every teacher and every section must get a free period in the lunch window every day, even if that means some classes can't fit."
           >
-            <p className="mb-2 text-xs font-medium text-slate-600">Periods that can be lunch:</p>
-            <div className="flex flex-wrap gap-2">
-              {periods.map((p, i) => (
-                <CheckChip
-                  key={i}
-                  checked={lunchWindow.has(i)}
-                  onChange={(on) => toggle(setLunchWindow, i, on)}
-                  disabled={isSubmitting}
-                >
-                  {periodLabel(p, i)}
-                </CheckChip>
-              ))}
-            </div>
-            <FieldError id="lunch_window-error" message={fieldErrors.lunch_window} />
+            {lunchPicker}
           </RadioCard>
           <RadioCard
             name="lunch_mode"

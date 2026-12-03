@@ -154,9 +154,9 @@ def api_config_save():
         mode = str(data.get("lunch_mode")).strip().lower()
     else:  # legacy clients: a break position means a fixed break, blank = none
         mode = "fixed" if _optional_int(data, "break_after_periods", default=0) else "none"
-    if mode not in ("flexible", "fixed", "none"):
-        raise ApiError("Lunch mode must be flexible, fixed or none.", 422,
-                       {"lunch_mode": "Choose flexible, fixed or none."})
+    if mode not in ("flexible", "preferred", "fixed", "none"):
+        raise ApiError("Lunch mode must be preferred, flexible, fixed or none.", 422,
+                       {"lunch_mode": "Choose preferred, flexible, fixed or none."})
     cfg.lunch_mode = mode
     if mode == "fixed":
         after = _optional_int(data, "break_after_periods", default=0)
@@ -175,7 +175,7 @@ def api_config_save():
         raise ApiError("Lunch window must be a list of period numbers.", 422,
                        {"lunch_window": "Invalid lunch window."})
     window = [w for w in window if 0 <= w < n_periods]
-    if mode == "flexible" and not window:
+    if mode in ("flexible", "preferred") and not window:
         raise ApiError("Pick at least one period that can be lunch.", 422,
                        {"lunch_window": "Select at least one lunch period."})
     cfg.lunch_window = ",".join(str(w) for w in window)

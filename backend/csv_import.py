@@ -109,29 +109,31 @@ def import_workload_csv(file_storage, cfg, commit=True):
     counts = defaultdict(int)
     errors = []
 
-    required = ["program", "year_label", "section", "total_students", "faculty_name",
+    required = ["program", "year_label", "total_students", "faculty_name",
                 "subject_code", "subject_name", "session_type", "periods_per_week", "block_length"]
 
     rows = list(reader)
-    # Practical hours in a faculty load sheet are the teacher's TOTAL contact
-    # hours for that section (the sheet's per-teacher subtotals add them up
-    # that way), e.g. "Lab, 4 hrs" for a 62-student section = two lab groups
-    # x one 2-hour block each. Pre-scan so a section gets no more lab groups
-    # than its smallest practical can feed one block each.
-    min_blocks_by_section = {}
+    # A row with no section is a whole year (e.g. "BCA, Sem 5, 230 students"):
+    # split it into sections A, B, C... of at most max_section_size students,
+    # repeating the row (subject, teacher, hours) for every section.
+    max_sec = max(1, int(getattr(cfg, "max_section_size", None) or 80))
+    expanded = []
     for row in rows:
-        try:
-            if (row.get("session_type") or "").strip().lower() != "practical":
-                continue
-            if (row.get("lab_group") or "").strip():
-                continue  # group-specific / whole-class labs don't size groups
-            ppw = int(row["periods_per_week"])
-            bl = max(1, int(row["block_length"]))
-            key = (row["program"].strip(), row["year_label"].strip(), row["section"].strip())
-        except (KeyError, ValueError, AttributeError, TypeError):
-            continue
-        blocks = max(1, ppw // bl)
-        min_blocks_by_section[key] = min(blocks, min_blocks_by_section.get(key, blocks))
+        if (row.get("section") or "").strip() == "" and (row.get("total_students") or "").strip().isdigit():
+            total = int(row["total_students"])
+            n_sec = max(1, math.ceil(total / max_sec))
+            for size, letter in zip(_split_evenly(total, n_sec), "ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+                expanded.append(dict(row, section=letter, total_students=str(size)))
+        else:
+            expanded.append(row)
+    rows = expanded
+    # Lab groups come from lab equipment: a lab seats max_lab_group_size
+    # students (40), so a bigger class is split into G1, G2, ... and every
+    # group gets its own lab. Practical hours in a load sheet are the
+    # teacher's TOTAL for the class ("Lab, 4 hrs" for 2 groups = one 2-hour
+    # lab each); when that's less than one lab per group, every group
+    # still gets one lab.
+    min_blocks_by_section = {}
 
     for i, row in enumerate(rows, start=2):
         missing = [c for c in required if c not in row or row[c] is None or row[c].strip() == ""]
@@ -141,7 +143,9 @@ def import_workload_csv(file_storage, cfg, commit=True):
         try:
             program_name = row["program"].strip()
             year_label = row["year_label"].strip()
-            section_name = row["section"].strip()
+            section_name = (row.get("section") or "").strip()
+            if not section_name:
+                raise ValueError("section is empty and total_students isn't a number")
             total_students = int(row["total_students"])
             faculty_name = row["faculty_name"].strip()
             faculty_type = (row.get("faculty_type") or "regular").strip() or "regular"
@@ -202,9 +206,6 @@ def import_workload_csv(file_storage, cfg, commit=True):
                 lab_groups_by_section[sec.id] = existing_groups
             else:
                 n_groups = max(1, math.ceil(sec.student_count / cfg.max_lab_group_size))
-                cap = min_blocks_by_section.get((program_name, year_label, section_name))
-                if cap:
-                    n_groups = max(1, min(n_groups, cap))
                 # Optional explicit 'lab_groups' column wins over the guess.
                 explicit = (row.get("lab_groups") or "").strip()
                 if explicit.isdigit() and int(explicit) >= 1:

@@ -118,7 +118,8 @@ def check_rooms(sessions: Sequence[Dict], rooms, num_days: int,
                     + (" — blocks can't cross the lunch break)." if break_after else ")."),
                     f"Add at least {_plural(extra, kind + ' room')}, or reduce {kind} hours.",
                     room_type=kind, needed_hours=hours, available_hours=cap_h,
-                    rooms=names[:30], extra_rooms_needed=extra))
+                    rooms=names[:30], extra_rooms_needed=extra,
+                    capacity=max(it["group_size"] for it in inside)))
                 reported = True
             elif need_periods > effective_cap:
                 per_room_h = room_week_periods
@@ -131,7 +132,8 @@ def check_rooms(sessions: Sequence[Dict], rooms, num_days: int,
                     f"Add at least {_plural(max(1, extra), kind + ' room')}, or reduce {kind} hours.",
                     room_type=kind, needed_hours=need_periods,
                     available_hours=effective_cap, rooms=names[:30],
-                    extra_rooms_needed=max(1, extra)))
+                    extra_rooms_needed=max(1, extra),
+                    capacity=max(it["group_size"] for it in inside)))
                 reported = True
     return failures
 
@@ -328,6 +330,62 @@ def run_precheck(sessions, rooms, faculty_unavailable, faculty_names,
                 f"{len(days)} working days (max one lab of a subject per group per day).",
                 "Lower 'Labs / week' for this subject on the Subjects page.",
                 group=labels[aid], labs_per_week=n, days=len(days)))
+    return attach_options(failures, days=days, max_consecutive=max_consecutive)
+
+
+_ALL_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def attach_options(failures, days=(), max_consecutive=None):
+    """Give every problem concrete choices, so the user picks what to do
+    (some apply with one click via /api/schedule/quick-fix)."""
+    next_day = next((d for d in _ALL_DAYS if d not in days), None) if len(days) < 6 else None
+    add_day = ({"label": f"Add {next_day} as a working day",
+                "description": "More teaching time for everyone.",
+                "action": {"type": "add_day", "day": next_day}} if next_day else None)
+    for f in failures:
+        d = f.get("details", {})
+        code = f.get("code")
+        opts = []
+        if code in ("ROOM_SHORTAGE", "NO_COMPATIBLE_ROOM"):
+            kind = d.get("room_type", "lab")
+            n = d.get("extra_rooms_needed", 1) or 1
+            cap = d.get("capacity") or d.get("group_size") or 40
+            opts.append({"label": f"Add {n} placeholder {kind} room{'s' if n > 1 else ''} (TBA)",
+                         "description": "Creates rooms named TBA1, TBA2… for "
+                                        f"{cap} students. Rename them when the real rooms are known.",
+                         "action": {"type": "add_rooms", "room_type": kind, "count": n,
+                                    "capacity": cap}})
+            if code == "ROOM_SHORTAGE" and add_day:
+                opts.append(add_day)
+            opts.append({"label": f"Reduce {kind} hours",
+                         "description": "Lower hours or labs per week for some subjects.",
+                         "action": {"type": "link", "to": "/assignments"}})
+        elif code == "FACULTY_OVERLOAD":
+            who = d.get("faculty", "this teacher")
+            opts.append({"label": f"Move some of {who}'s classes to another teacher",
+                         "description": "Reassign on the Teaching Assignments page.",
+                         "action": {"type": "link", "to": "/assignments"}})
+            if max_consecutive:
+                opts.append({"label": f"Allow {max_consecutive + 1} periods in a row",
+                             "description": f"Raises the back-to-back limit from {max_consecutive} "
+                                            f"to {max_consecutive + 1} for every teacher.",
+                             "action": {"type": "set_max_consecutive",
+                                        "value": max_consecutive + 1}})
+            if add_day:
+                opts.append(add_day)
+        elif code == "SECTION_OVERLOAD":
+            if add_day:
+                opts.append(add_day)
+            opts.append({"label": "Reduce this class's hours",
+                         "description": "Lower hours on the Teaching Assignments page.",
+                         "action": {"type": "link", "to": "/assignments"}})
+        elif code == "LABS_PER_WEEK":
+            opts.append({"label": "Lower labs per week", "description": "On the Subjects page.",
+                         "action": {"type": "link", "to": "/subjects"}})
+        if opts:
+            d["options"] = opts
+            f["details"] = d
     return failures
 
 
