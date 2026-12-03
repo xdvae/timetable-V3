@@ -190,7 +190,8 @@ class TestAutoSectionsAndGroups(Errors6QBase):
         m = self.m
         secs = (m.Section.query.join(m.Enrollment).filter(m.Enrollment.year_label == "Sem 5")
                 .order_by(m.Section.name).all())
-        self.assertEqual([(s.name, s.student_count) for s in secs], [("A", 77), ("B", 77), ("C", 76)])
+        self.assertEqual([(s.name, s.student_count) for s in secs],
+                         [("BCA Sem 5 A", 77), ("BCA Sem 5 B", 77), ("BCA Sem 5 C", 76)])
         for s in secs:
             groups = m.LabGroup.query.filter_by(section_id=s.id).all()
             self.assertEqual(len(groups), 2)

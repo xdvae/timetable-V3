@@ -123,7 +123,8 @@ def import_workload_csv(file_storage, cfg, commit=True):
             total = int(row["total_students"])
             n_sec = max(1, math.ceil(total / max_sec))
             for size, letter in zip(_split_evenly(total, n_sec), "ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
-                expanded.append(dict(row, section=letter, total_students=str(size)))
+                name = f"{(row.get('program') or '').strip()} {(row.get('year_label') or '').strip()} {letter}".strip()
+                expanded.append(dict(row, section=name, total_students=str(size)))
         else:
             expanded.append(row)
     rows = expanded
