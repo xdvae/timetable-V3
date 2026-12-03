@@ -12,10 +12,12 @@ def upgrade(conn):
     ensure_column(conn, "config", "lunch_window",
                   "ALTER TABLE config ADD COLUMN lunch_window TEXT")
     # Existing installs keep their behaviour: a configured break stays fixed.
-    exec_sql(conn, "UPDATE config SET lunch_mode = 'fixed' "
-                   "WHERE break_after_periods IS NOT NULL AND break_after_periods > 0")
-    exec_sql(conn, "UPDATE config SET lunch_mode = 'none' "
-                   "WHERE break_after_periods IS NULL OR break_after_periods = 0")
+    # Only rows from before this revision (lunch_mode still unset); never
+    # overwrite a choice already made (e.g. a brand-new install's default).
+    exec_sql(conn, "UPDATE config SET lunch_mode = 'fixed' WHERE lunch_mode IS NULL "
+                   "AND break_after_periods IS NOT NULL AND break_after_periods > 0")
+    exec_sql(conn, "UPDATE config SET lunch_mode = 'none' WHERE lunch_mode IS NULL "
+                   "AND (break_after_periods IS NULL OR break_after_periods = 0)")
     exec_sql(conn, "UPDATE config SET lunch_window = '2,3,4' WHERE lunch_window IS NULL")
     if dialect_name(conn) == "postgresql":
         exec_sql(conn, "ALTER TABLE config ALTER COLUMN max_consecutive_teaching DROP NOT NULL")

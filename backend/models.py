@@ -492,7 +492,8 @@ def init_db(app):
         if Config.query.count() == 0:
             # New installs: flexible lunch (anywhere 11:00-14:00), no cap on
             # back-to-back teaching.
-            db.session.add(Config(lunch_mode="preferred", lunch_window="2,3,4",
+            db.session.add(Config(lunch_mode="preferred", lunch_window="4",
+                                  working_days="Mon,Tue,Wed,Thu,Fri",
                                   break_after_periods=0,
                                   max_consecutive_teaching=3))
             db.session.commit()
