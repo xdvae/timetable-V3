@@ -218,7 +218,7 @@ def create_app(testing=None, database_url=None):
         """Every backend route requires auth except login, OPTIONS, and static files."""
         if request.method == "OPTIONS":
             return ("", 204)
-        allowed = {"static", "health_check", "serve_react", "api.api_login", "auth.api_login"}
+        allowed = {"static", "health_check", "root", "serve_react", "api.api_login", "auth.api_login"}
         if request.endpoint in allowed:
             return None
         from backend.auth import resolve_authenticated_user
