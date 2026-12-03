@@ -34,7 +34,8 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                   break_after, max_consecutive, time_limit_seconds=30,
                   locked_placements=None, specialization_data=None,
                   preferred_theory_rooms=None, faculty_preferences=None,
-                  lunch_window=None, allow_unplaced=False, lunch_soft=False):
+                  lunch_window=None, allow_unplaced=False, lunch_soft=False,
+                  objective_style="legacy"):
     """Solve with identical rooms pooled, then assign concrete rooms.
 
     Rooms that are interchangeable for every rule (same type, capacity and
@@ -51,7 +52,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
             assignments, rooms, faculty_unavailable, days, num_periods,
             break_after, max_consecutive, time_limit_seconds,
             locked_placements, specialization_data, preferred_theory_rooms,
-            faculty_preferences, lunch_window=lunch_window, lunch_soft=lunch_soft,
+            faculty_preferences, lunch_window=lunch_window, lunch_soft=lunch_soft, objective_style=objective_style,
             allow_unplaced=allow_unplaced)
     pinned = {p.get("room_id") for p in (locked_placements or [])}
     pinned |= {rid for rid in (preferred_theory_rooms or {}).values() if rid is not None}
@@ -73,7 +74,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
         assignments, reps, faculty_unavailable, days, num_periods,
         break_after, max_consecutive, time_limit_seconds,
         locked_placements, specialization_data, preferred_theory_rooms,
-        faculty_preferences, room_capacity=capacity, lunch_window=lunch_window, lunch_soft=lunch_soft,
+        faculty_preferences, room_capacity=capacity, lunch_window=lunch_window, lunch_soft=lunch_soft, objective_style=objective_style,
         allow_unplaced=allow_unplaced)
     if status not in ("OPTIMAL", "FEASIBLE", "PARTIAL") or not placements:
         return status, placements, message
@@ -100,7 +101,7 @@ def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                     break_after, max_consecutive, time_limit_seconds,
                     locked_placements, specialization_data,
                     preferred_theory_rooms, faculty_preferences,
-                    lunch_window=lunch_window, lunch_soft=lunch_soft, allow_unplaced=allow_unplaced)
+                    lunch_window=lunch_window, lunch_soft=lunch_soft, objective_style=objective_style, allow_unplaced=allow_unplaced)
     return status, placements, message
 
 
@@ -132,7 +133,7 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
                   locked_placements=None, specialization_data=None,
                   preferred_theory_rooms=None, faculty_preferences=None,
                   room_capacity=None, lunch_window=None, allow_unplaced=False,
-                  lunch_soft=False):
+                  lunch_soft=False, objective_style="legacy"):
     """Complete timetable first, polish second.
 
     Phase 1 solves only the hard rules (no objective) — CP-SAT finds a
@@ -146,7 +147,7 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
                   specialization_data=specialization_data,
                   preferred_theory_rooms=preferred_theory_rooms,
                   faculty_preferences=faculty_preferences,
-                  room_capacity=room_capacity, lunch_window=lunch_window, lunch_soft=lunch_soft)
+                  room_capacity=room_capacity, lunch_window=lunch_window, lunch_soft=lunch_soft, objective_style=objective_style)
     args = (assignments, rooms, faculty_unavailable, days, num_periods,
             break_after, max_consecutive)
     if os.environ.get("SOLVER_PHASED", "1") == "0":
@@ -156,9 +157,28 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
     left = lambda: time_limit_seconds - (time.monotonic() - t0)
     dbg = os.environ.get("SOLVER_DEBUG") == "1"
     choice = {}
-    st1, pl1, msg1 = _run_scheduler_core(
-        *args, max(5, time_limit_seconds * (0.6 if allow_unplaced else 0.85)), allow_unplaced=False,
-        objective_mode="none", choice_out=choice, stall_seconds=0, **common)
+    st1 = None
+    weekdays = [d for d in days if d in ("Mon", "Tue", "Wed", "Thu", "Fri")]
+    if objective_style == "balanced" and 0 < len(weekdays) < len(days) and not locked_placements:
+        # Weekend/extra days are overflow only: first try to fit the whole
+        # timetable Monday-Friday.
+        st1, pl1, msg1 = _run_scheduler_core(
+            assignments, rooms, faculty_unavailable, weekdays, num_periods,
+            break_after, max_consecutive, max(5, time_limit_seconds * 0.4),
+            allow_unplaced=False, objective_mode="none", choice_out=choice,
+            stall_seconds=0, **common)
+        if dbg:
+            print(f"[phased] weekdays-only {st1} t={time.monotonic()-t0:.1f}s", flush=True)
+        if st1 not in ("OPTIMAL", "FEASIBLE"):
+            st1, choice = None, {}
+    if st1 is None:
+        # Extra days really are needed: use them as little as possible.
+        extra_needed = objective_style == "balanced" and 0 < len(weekdays) < len(days)
+        st1, pl1, msg1 = _run_scheduler_core(
+            *args, max(5, left() * (0.6 if allow_unplaced else 0.85)) if not extra_needed
+            else max(5, left() * 0.45), allow_unplaced=False,
+            objective_mode="minextra" if extra_needed else "none", choice_out=choice,
+            stall_seconds=None if extra_needed else 0, **common)
     if dbg:
         print(f"[phased] phase1 {st1} placed={len(pl1)} t={time.monotonic()-t0:.1f}s {msg1!s:.200}", flush=True)
     if st1 not in ("OPTIMAL", "FEASIBLE"):
@@ -199,6 +219,7 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                         locked_placements=None, specialization_data=None,
                         preferred_theory_rooms=None, faculty_preferences=None,
                         room_capacity=None, lunch_window=None, lunch_soft=False,
+                        objective_style="legacy",
                         allow_unplaced=False, objective_mode="full",
                         hint_choice=None, choice_out=None, stall_seconds=None):
     """
@@ -589,7 +610,15 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
     if err is not None:
         return err
 
-    if objective_mode == "full":
+    if objective_mode == "full" and objective_style == "balanced":
+        from backend.solver.soft_objectives import build_balanced_objective
+        build_balanced_objective(
+            model, sessions, session_options, x, rooms, days,
+            num_periods, preferred_theory_rooms, faculty_preferences,
+            unplaced_ok=([i for i in range(len(sessions)) if not is_spec_idx[i]]
+                         if allow_unplaced else None),
+            lunch_skips=lunch_skips)
+    elif objective_mode == "full":
         build_objective(
             model, sessions, session_options, x, rooms, days,
             num_periods, preferred_theory_rooms, faculty_preferences,
@@ -599,6 +628,11 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
             pack_rooms=os.environ.get("SOLVER_PACK_ROOMS", "1") != "0",
             lunch_skips=lunch_skips,
         )
+    elif objective_mode == "minextra":
+        model.Minimize(sum(sessions[i]["length"] * x[(i, d, st, r)]
+                           for i in range(len(sessions))
+                           for (d, st, r) in session_options[i]
+                           if d not in ("Mon", "Tue", "Wed", "Thu", "Fri")))
     elif objective_mode == "start":
         # v8 objective only: earliest starts (compact days). Cheap.
         model.Minimize(sum(st * x[(i, d, st, r)]

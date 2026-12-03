@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
-import { ArrowLeft, CalendarClock, Plus, SlidersHorizontal, Trash2, Users } from "lucide-react";
+import { ArrowLeft, CalendarClock, Plus, SlidersHorizontal, Trash2, UserX, Users } from "lucide-react";
 
 import { InfoDrawerButton, InfoSpecCard } from "@/components/layout/InfoDrawerButton.jsx";
 import { Page, Panel } from "@/components/layout/page.jsx";
@@ -22,6 +22,7 @@ import { useToast } from "@/hooks/use-toast.js";
 import { emitOnSuccess, FACULTY_DOMAINS, PREFERENCE_DOMAINS } from "@/lib/propagation.js";
 import {
   deleteFaculty,
+  replaceFacultyWithPlaceholder,
   deleteFacultyPreference,
   getFaculty,
   getFacultyAvailability,
@@ -81,6 +82,18 @@ export function FacultyPage() {
   const [addKey, setAddKey] = useState(0);
   const [pendingDelete, setPendingDelete] = useState(null);
   const deletion = useMutation(deleteFaculty);
+  const replacer = useMutation((id) => replaceFacultyWithPlaceholder(id));
+
+  async function handleReplace(member) {
+    const result = await replacer.execute(member.id);
+    if (result.ok) {
+      toast.success(result.data.message || "Classes moved to a to-be-announced teacher.");
+      retry();
+      emitOnSuccess(result, FACULTY_DOMAINS);
+    } else if (result.error) {
+      toast.error(result.error.message || "Could not move the classes.");
+    }
+  }
 
   function openAddDialog() {
     setAddKey((key) => key + 1);
@@ -181,6 +194,17 @@ export function FacultyPage() {
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={replacer.isSubmitting || !(member.weekly_load > 0)}
+                        onClick={() => handleReplace(member)}
+                        title="Teacher leaving? Move all their classes to a new 'to be announced' teacher (NF1, NF2…) in the same slots"
+                        aria-label={`Move all classes of ${member.name} to a to-be-announced teacher`}
+                      >
+                        <UserX aria-hidden="true" />
+                        Replace with TBA
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
                         onClick={() => setPendingDelete(member)}
                         aria-label={`Delete faculty ${member.name}`}
                       >
@@ -206,7 +230,7 @@ export function FacultyPage() {
           }
         }}
         title={`Delete faculty ${pendingDelete?.name ?? ""}?`}
-        description="The faculty record will be removed. This cannot be undone."
+        description="The teacher is removed. Any classes they teach move to a new to-be-announced teacher (NF1, NF2…) in the same time slots, so the timetable stays as it is."
         confirmLabel="Delete"
         onConfirm={handleDelete}
         isConfirming={deletion.isSubmitting}

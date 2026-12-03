@@ -80,15 +80,125 @@ def api_faculty_create():
                     "faculty": _faculty_json(f, 0)}), 201
 
 
+def _new_placeholder_teacher():
+    """Next free 'NF<n>' (new faculty / to be announced) placeholder."""
+    import re as _re
+    used = set()
+    for (name,) in db.session.query(Faculty.name).all():
+        m = _re.fullmatch(r"\s*NF\s*(\d+)\s*", name or "", _re.I)
+        if m:
+            used.add(int(m.group(1)))
+    n = 1
+    while n in used:
+        n += 1
+    f = Faculty(name=f"NF{n}", faculty_type="placeholder",
+                department="To be announced")
+    db.session.add(f)
+    db.session.flush()
+    return f
+
+
+def _move_all_classes(src, dst):
+    """Give every class of `src` to `dst`, keeping the timetable as it is."""
+    from backend.models import LockedBlock
+    moved = 0
+    for a in TeachingAssignment.query.filter_by(faculty_id=src.id).all():
+        a.faculty_id = dst.id
+        a.version = (a.version or 0) + 1
+        moved += 1
+    for lb in LockedBlock.query.filter_by(faculty_id=src.id).all():
+        lb.faculty_id = dst.id
+    return moved
+
+
+@faculty_bp.route("/faculty/<int:fid>/replace-with-placeholder", methods=["POST"])
+@require_role("admin", "coordinator")
+def api_faculty_replace_with_placeholder(fid):
+    """A teacher leaves: all their classes go to a new 'NF<n>' (to be
+    announced) teacher in the same slots, so the timetable stays valid.
+    With {"delete": true} the old teacher is then removed."""
+    from backend.helpers import advisory_xact_lock
+    advisory_xact_lock("schedule-write")
+    f = db.session.get(Faculty, fid)
+    if not f:
+        raise ApiError("Faculty not found.", 404)
+    data = _data()
+    nf = _new_placeholder_teacher()
+    moved = _move_all_classes(f, nf)
+    deleted = bool(data.get("delete"))
+    old_name = f.name
+    if deleted:
+        from backend.models import FacultyPreference
+        FacultyPreference.query.filter_by(faculty_id=f.id).delete()
+        db.session.delete(f)
+    db.session.commit()
+    msg = (f"{moved} class(es) of {old_name} moved to {nf.name} (to be announced); "
+           "the timetable is unchanged.")
+    if deleted:
+        msg += f" {old_name} removed."
+    return jsonify({"ok": True, "message": msg,
+                    "placeholder": {"id": nf.id, "name": nf.name}, "moved": moved})
+
+
+@faculty_bp.route("/assignments/<int:aid>/to-placeholder", methods=["POST"])
+@require_role("admin", "coordinator")
+def api_assignment_to_placeholder(aid):
+    """Give one class to a to-be-announced teacher: a new NF<n>, or an
+    existing placeholder ({"faculty_id": ...}, checked for clashes)."""
+    from backend.helpers import advisory_xact_lock
+    from backend import faculty_reassignment as fr_svc
+    advisory_xact_lock("schedule-write")
+    a = db.session.get(TeachingAssignment, aid)
+    if not a:
+        raise ApiError("Assignment not found.", 404)
+    data = _data()
+    target = data.get("faculty_id")
+    old_name = a.faculty.name if a.faculty else "?"
+    if target in (None, "", "new"):
+        nf = _new_placeholder_teacher()
+        a.faculty_id = nf.id
+        a.version = (a.version or 0) + 1
+        db.session.commit()
+        name = nf.name
+    else:
+        try:
+            a2, _res = fr_svc.reassign_faculty(db, aid, int(target),
+                                               updated_by=getattr(getattr(g, "current_user", None), "id", None))
+        except fr_svc.FacultyReassignmentError as exc:
+            raise ApiError(str(exc), 409)
+        db.session.commit()
+        name = a2.faculty.name if a2.faculty else "?"
+    return jsonify({"ok": True,
+                    "message": f"Class moved from {old_name} to {name} (to be announced); "
+                               "the timetable is unchanged."})
+
+
 @faculty_bp.route("/faculty/<int:fid>/delete", methods=["POST"])
 @require_role("admin", "coordinator")
 def api_faculty_delete(fid):
     f = Faculty.query.get(fid)
     if not f:
         raise ApiError("Faculty not found.", 404)
+    if TeachingAssignment.query.filter_by(faculty_id=fid).first():
+        # Never orphan classes: they go to a placeholder teacher first.
+        return _delete_with_handover(f)
     db.session.delete(f)
     db.session.commit()
     return jsonify({"ok": True, "message": "Faculty deleted."})
+
+
+def _delete_with_handover(f):
+    from backend.helpers import advisory_xact_lock
+    from backend.models import FacultyPreference
+    advisory_xact_lock("schedule-write")
+    nf = _new_placeholder_teacher()
+    moved = _move_all_classes(f, nf)
+    name = f.name
+    FacultyPreference.query.filter_by(faculty_id=f.id).delete()
+    db.session.delete(f)
+    db.session.commit()
+    return jsonify({"ok": True, "message": f"{name} removed; their {moved} class(es) now "
+                    f"belong to {nf.name} (to be announced) in the same slots."})
 
 
 @faculty_bp.route("/faculty/<int:fid>/availability", methods=["POST"])

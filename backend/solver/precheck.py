@@ -341,7 +341,8 @@ def attach_options(failures, days=(), max_consecutive=None):
     (some apply with one click via /api/schedule/quick-fix)."""
     next_day = next((d for d in _ALL_DAYS if d not in days), None) if len(days) < 6 else None
     add_day = ({"label": f"Add {next_day} as a working day",
-                "description": "More teaching time for everyone.",
+                "description": "Only classes that can't fit Monday-Friday go there; "
+                               "everything else stays on weekdays.",
                 "action": {"type": "add_day", "day": next_day}} if next_day else None)
     for f in failures:
         d = f.get("details", {})

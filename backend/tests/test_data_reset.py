@@ -266,3 +266,75 @@ class TestSoftLunch(unittest.TestCase):
         ok = run_scheduler([th(1, 1)], rooms, {}, ["Mon"], 3, None, None,
                            lunch_window=[0, 1], lunch_soft=True, time_limit_seconds=10)
         self.assertNotEqual({p["start_period"] for p in ok[1]} & {0, 1}, {0, 1})
+
+
+class TestBalancedObjective(unittest.TestCase):
+    def _th(self, aid, fid, sec, ppw):
+        from types import SimpleNamespace as NS
+        return NS(id=aid, faculty_id=fid, subject_id=aid, session_type="theory",
+                  section_id=sec, lab_group_id=None, periods_per_week=ppw, block_length=1,
+                  specialization_id=None, lab_group=None,
+                  group_size=lambda: 30, group_label=lambda s=sec: f"S{s}",
+                  group_key=lambda s=sec: f"section:{s}")
+
+    def _rooms(self):
+        from types import SimpleNamespace as NS
+        return [NS(id=1, name="1", room_type="theory", capacity=60, equipment_count=None)]
+
+    def test_saturday_unused_when_weekdays_fit_and_light_class_comes_fewer_days(self):
+        from backend.solver.runner import run_scheduler
+        days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        asg = [self._th(1, 1, 1, 2), self._th(2, 2, 1, 2)]  # 4 lectures, 2 teachers
+        st, pl, _ = run_scheduler(asg, self._rooms(), {}, days, 7, None, None,
+                                  time_limit_seconds=20, objective_style="balanced")
+        self.assertIn(st, ("OPTIMAL", "FEASIBLE"))
+        self.assertNotIn("Sat", {p["day"] for p in pl})
+        self.assertLessEqual(len({p["day"] for p in pl}), 2)  # not one lecture a day
+
+    def test_saturday_only_for_overflow(self):
+        from backend.solver.runner import run_scheduler
+        days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        # one teacher, 2 periods a day max (2 in a row then must stop: 3-period day) -> 12 > 10
+        asg = [self._th(1, 1, 1, 6), self._th(2, 1, 2, 6)]
+        st, pl, _ = run_scheduler(asg, self._rooms() * 1, {}, days, 3, None, 2,
+                                  time_limit_seconds=20, objective_style="balanced")
+        self.assertIn(st, ("OPTIMAL", "FEASIBLE"))
+        sat = sum(p["length"] for p in pl if p["day"] == "Sat")
+        self.assertEqual(sat, 2)  # exactly the overflow
+
+
+class TestPlaceholderTeachers(Errors6QBase):
+    def _seed(self):
+        csv_text = (
+            "program,year_label,section,total_students,faculty_name,subject_code,"
+            "subject_name,session_type,periods_per_week,block_length\n"
+            "BCA,Sem 2,A,30,Ms X,T1,Theory One,theory,3,1\n"
+            "BCA,Sem 2,A,30,Ms X,T2,Theory Two,theory,2,1\n"
+            "BCA,Sem 2,A,30,NF1,T3,Theory Three,theory,2,1\n"
+        )
+        self.client.post("/api/import/workload",
+                         data={"mode": "replace", "file": (io.BytesIO(csv_text.encode()), "w.csv")},
+                         content_type="multipart/form-data")
+        m = self.m
+        return m.Faculty.query.filter_by(name="Ms X").one()
+
+    def test_assignment_to_new_placeholder(self):
+        x = self._seed()
+        a = self.m.TeachingAssignment.query.filter_by(faculty_id=x.id).first()
+        r = self.client.post(f"/api/assignments/{a.id}/to-placeholder", json={})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.m.db.session.get(self.m.TeachingAssignment, a.id).faculty.name, "NF2")
+
+    def test_teacher_leaves_classes_go_to_placeholder(self):
+        x = self._seed()
+        r = self.client.post(f"/api/faculty/{x.id}/replace-with-placeholder", json={"delete": True})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertIsNone(self.m.Faculty.query.filter_by(name="Ms X").first())
+        nf = self.m.Faculty.query.filter_by(name="NF2").one()
+        self.assertEqual(self.m.TeachingAssignment.query.filter_by(faculty_id=nf.id).count(), 2)
+
+    def test_delete_teacher_with_classes_hands_them_over(self):
+        x = self._seed()
+        r = self.client.post(f"/api/faculty/{x.id}/delete")
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.m.TeachingAssignment.query.count(), 3)

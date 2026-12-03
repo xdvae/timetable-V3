@@ -89,3 +89,8 @@ export function swapFaculty(assignmentAId, assignmentBId) {
     assignment_b_id: assignmentBId,
   });
 }
+
+/** Give one class to a to-be-announced teacher (a new NF<n> unless facultyId given). */
+export function moveAssignmentToPlaceholder(assignmentId, facultyId = null) {
+  return api.post(`/api/assignments/${assignmentId}/to-placeholder`, facultyId ? { faculty_id: facultyId } : {});
+}

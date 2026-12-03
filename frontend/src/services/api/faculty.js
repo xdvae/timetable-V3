@@ -72,3 +72,8 @@ export function updateFacultyPreference(preferenceId, payload) {
 export function deleteFacultyPreference(preferenceId) {
   return api.post(`/api/faculty/preferences/${preferenceId}/delete`);
 }
+
+/** A teacher leaves: every class of theirs goes to a new NF<n> placeholder. */
+export function replaceFacultyWithPlaceholder(id, { remove = false } = {}) {
+  return api.post(`/api/faculty/${id}/replace-with-placeholder`, { delete: remove });
+}

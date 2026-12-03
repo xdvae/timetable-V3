@@ -226,3 +226,101 @@ def build_objective(model, sessions, session_options, x, rooms, days,
             objective_terms.append(penalty - penalty * placed if session_options[s_idx]
                                    else penalty)
     model.Minimize(sum(objective_terms))
+
+
+# ---------------------------------------------------------------------------
+# Balanced objective (default for real timetables)
+# ---------------------------------------------------------------------------
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri")
+
+
+def build_balanced_objective(model, sessions, session_options, x, rooms, days,
+                             num_periods, preferred_theory_rooms, faculty_preferences,
+                             unplaced_ok=None, lunch_skips=None, weights=None):
+    """What a department wants from a week, as weighted costs:
+
+    - Mon-Fri first: a period on Saturday/Sunday costs a lot, so those
+      days are only used for what really can't fit in the week.
+    - Students: every day they come in costs, and so does the length of
+      their day (first to last class) — light classes come on fewer,
+      fuller days and leave early instead of one lecture a day.
+    - Teachers: the same, a little weaker (their breaks are hard rules).
+    - Lunch (when 'where possible'): a skipped lunch costs more than any
+      of the above, so it's only skipped when nothing else fits.
+    - Lab groups rotate (G1 and G2 in labs at the same time).
+    - Small tie-breaks: earlier starts, teacher time preferences.
+    """
+    w = dict(extra_day=300, sec_day=40, sec_span=8, fac_day=20, fac_span=3,
+             lunch=150, rotation=4, start=1, fac_pref=6)
+    w.update(weights or {})
+    faculty_map = normalize_faculty_preferences(faculty_preferences, days, num_periods)
+    terms = []
+    # per-placement costs
+    for s_idx, sess in enumerate(sessions):
+        for (d, start, r) in session_options[s_idx]:
+            c = w["start"] * start
+            if d not in WEEKDAYS:
+                c += w["extra_day"] * sess["length"]
+            if faculty_map:
+                c += w["fac_pref"] * faculty_time_penalty(
+                    sess.get("faculty_id"), d, start, sess["length"], faculty_map)
+            if c:
+                terms.append(c * x[(s_idx, d, start, r)])
+
+    # occupancy per student group (section incl. its lab groups) and teacher
+    sec_occ, fac_occ, lab_occ = {}, {}, {}
+    for s_idx, sess in enumerate(sessions):
+        sec = sess.get("parent_section_key") or sess["group_key"]
+        fac = sess.get("faculty_id")
+        for (d, start, r) in session_options[s_idx]:
+            v = x[(s_idx, d, start, r)]
+            for p in range(start, start + sess["length"]):
+                sec_occ.setdefault((sec, d), {}).setdefault(p, []).append(v)
+                if fac is not None:
+                    fac_occ.setdefault((fac, d), {}).setdefault(p, []).append(v)
+                if sess.get("parent_section_key") and sess["session_type"] == "practical":
+                    lab_occ.setdefault((sec, d, p), []).append(v)
+
+    def busy_bool(vs, name):
+        if len(vs) == 1:
+            return vs[0]
+        b = model.NewBoolVar(name)
+        for v in vs:
+            model.AddImplication(v, b)
+        return b
+
+    def day_shape(occ, w_day, w_span, tag):
+        for i, ((key, d), by_p) in enumerate(occ.items()):
+            active = model.NewBoolVar(f"{tag}act_{i}")
+            first = model.NewIntVar(0, num_periods - 1, f"{tag}f_{i}")
+            last = model.NewIntVar(0, num_periods - 1, f"{tag}l_{i}")
+            model.Add(last >= first)
+            for p, vs in by_p.items():
+                b = busy_bool(vs, f"{tag}b_{i}_{p}")
+                model.AddImplication(b, active)
+                model.Add(first <= p).OnlyEnforceIf(b)
+                model.Add(last >= p).OnlyEnforceIf(b)
+            terms.append(w_day * active)
+            terms.append(w_span * (last - first))
+
+    day_shape(sec_occ, w["sec_day"], w["sec_span"], "s")
+    day_shape(fac_occ, w["fac_day"], w["fac_span"], "t")
+
+    # lab rotation: sections with 2+ lab groups, minimise lab-blocked periods
+    groups = {}
+    for sess in sessions:
+        if sess.get("parent_section_key") and sess["session_type"] == "practical":
+            groups.setdefault(sess["parent_section_key"], set()).add(sess["group_key"])
+    for i, ((sec, d, p), vs) in enumerate(lab_occ.items()):
+        if len(groups.get(sec, ())) >= 2:
+            terms.append(w["rotation"] * busy_bool(vs, f"rot_{i}"))
+
+    if lunch_skips:
+        terms.extend(w["lunch"] * b for b in lunch_skips)
+    if unplaced_ok:
+        big = 20 * (w["extra_day"] + w["sec_day"] + w["fac_day"] + w["lunch"]) + 1000
+        for s_idx in unplaced_ok:
+            if session_options[s_idx]:
+                placed = sum(x[(s_idx, d, st, r)] for (d, st, r) in session_options[s_idx])
+                terms.append(big * sessions[s_idx]["length"] * (1 - placed))
+    model.Minimize(sum(terms))

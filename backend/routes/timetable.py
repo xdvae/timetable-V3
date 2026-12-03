@@ -434,6 +434,7 @@ def api_schedule_run():
         faculty_preferences=faculty_pref_rows,
         lunch_window=cfg.lunch_window_list(),
         lunch_soft=cfg.lunch_is_soft(),
+        objective_style=os.environ.get("SOLVER_OBJECTIVE", "balanced"),
         allow_unplaced=best_effort,
     )
     explanations = _pre_failures if best_effort else []

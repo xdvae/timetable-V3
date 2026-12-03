@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowLeftRight, ClipboardCheck, Plus, Repeat, Trash2 } from "lucide-react";
+import { ArrowLeftRight, ClipboardCheck, Plus, Repeat, Trash2, UserX } from "lucide-react";
 
 import { Page, Panel } from "@/components/layout/page.jsx";
 import { EmptyState, PageLoading, QueryError } from "@/components/feedback/data-states.jsx";
@@ -18,7 +18,7 @@ import { ASSIGNMENT_WRITE_DOMAINS, emitOnSuccess } from "@/lib/propagation.js";
 import { useApi } from "@/hooks/use-api.js";
 import { useMutation } from "@/hooks/use-mutation.js";
 import { useToast } from "@/hooks/use-toast.js";
-import { deleteAssignment, getAssignments } from "@/services/api/assignments.js";
+import { deleteAssignment, getAssignments, moveAssignmentToPlaceholder } from "@/services/api/assignments.js";
 import { AddAssignmentDialog } from "./components/AddAssignmentDialog.jsx";
 import { ReassignFacultyDialog } from "./components/ReassignFacultyDialog.jsx";
 import { SwapFacultyDialog } from "./components/SwapFacultyDialog.jsx";
@@ -35,6 +35,18 @@ export function AssignmentsPage() {
   const [addKey, setAddKey] = useState(0);
   const [pendingDelete, setPendingDelete] = useState(null);
   const deletion = useMutation(deleteAssignment);
+  const toTba = useMutation((id) => moveAssignmentToPlaceholder(id));
+
+  async function handleToTba(assignment) {
+    const result = await toTba.execute(assignment.id);
+    if (result.ok) {
+      toast.success(result.data.message || "Moved to a to-be-announced teacher.");
+      retry();
+      emitOnSuccess(result, ASSIGNMENT_WRITE_DOMAINS);
+    } else if (result.error) {
+      toast.error(result.error.message || "Could not move this class.");
+    }
+  }
   const [reassignTarget, setReassignTarget] = useState(null);
   const [reassignKey, setReassignKey] = useState(0);
   const [swapOpen, setSwapOpen] = useState(false);
@@ -188,6 +200,17 @@ export function AssignmentsPage() {
                       >
                         <Repeat aria-hidden="true" />
                         Reassign
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={toTba.isSubmitting}
+                        onClick={() => handleToTba(assignment)}
+                        title="Give this class to a new 'to be announced' teacher (NF1, NF2…) in the same time slots"
+                        aria-label={`Move ${assignment.subject_name} ${assignment.group} to a to-be-announced teacher`}
+                      >
+                        <UserX aria-hidden="true" />
+                        To TBA
                       </Button>
                       <Button
                         variant="outline"
