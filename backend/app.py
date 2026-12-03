@@ -111,6 +111,25 @@ def api_catchall_response():
     abort(404)
 
 
+def _auto_migrate(flask_app):
+    """Apply pending database revisions on startup, so a deploy can never run
+    new code against an old schema. Idempotent; an advisory lock makes
+    concurrent workers/instances take turns."""
+    from sqlalchemy import text
+    from backend import migrate as _mig
+    try:
+        with flask_app.app_context():
+            with db.engine.connect() as conn:
+                conn.execute(text("SELECT pg_advisory_lock(726354)"))
+                try:
+                    _mig.cmd_upgrade(conn)
+                finally:
+                    conn.execute(text("SELECT pg_advisory_unlock(726354)"))
+                    conn.commit()
+    except Exception:  # never block startup; the error is in the log
+        flask_app.logger.exception("automatic database migration failed")
+
+
 def create_app(testing=None, database_url=None):
     """Application factory enforcing Supabase PostgreSQL outside of tests."""
     is_testing = _is_testing_env() if testing is None else bool(testing)
@@ -150,6 +169,8 @@ def create_app(testing=None, database_url=None):
         }
     flask_app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
     init_db(flask_app)
+    if db_url.startswith("postgresql") and os.environ.get("AUTO_MIGRATE", "1") != "0":
+        _auto_migrate(flask_app)
 
     lm = LoginManager()
     lm.init_app(flask_app)
