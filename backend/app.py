@@ -278,10 +278,17 @@ def create_app(testing=None, database_url=None):
                              mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         abort(404)
 
-    @flask_app.route("/", methods=["GET"])
     @flask_app.route("/health", methods=["GET"])
     def health_check():
-        """Unauthenticated root and health check endpoints for deployment probes."""
+        """Unauthenticated health check endpoint for deployment probes."""
+        return jsonify({"status": "ok", "service": "UniSchedule API"})
+
+    @flask_app.route("/", methods=["GET"])
+    def root():
+        # Offline (and any install with a built website): the app itself.
+        # Online API-only deploys keep answering the probe here.
+        if flask_app.config.get("OFFLINE") and os.path.isfile(os.path.join(DIST_DIR, "index.html")):
+            return send_file(os.path.join(DIST_DIR, "index.html"))
         return jsonify({"status": "ok", "service": "UniSchedule API"})
 
     @flask_app.route("/<path:path>", methods=["GET"])
