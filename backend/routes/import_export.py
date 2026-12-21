@@ -48,7 +48,7 @@ register_blueprint_error_handlers(import_export_bp)
 
 
 @import_export_bp.route("/import/rooms", methods=["POST"])
-@require_role("admin")
+@require_role("admin", "coordinator")
 def api_import_rooms():
     # Same pipeline and messages as the Jinja rooms import.
     file = request.files.get("file")
@@ -75,7 +75,7 @@ def api_import_rooms():
 
 
 @import_export_bp.route("/import/workload", methods=["POST"])
-@require_role("admin")
+@require_role("admin", "coordinator")
 def api_import_workload():
     # Same pipeline and summary as the Jinja workload import.
     file = request.files.get("file")

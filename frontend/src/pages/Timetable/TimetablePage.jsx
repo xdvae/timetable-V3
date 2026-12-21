@@ -73,7 +73,10 @@ function hasScheduledClasses(dayRows) {
  *   solving, so we poll the status for the real outcome instead of
  *   reporting a false failure.
  */
-const WATCH_INTERVAL_MS = 2000;
+// Polling is gentle on purpose: on a small server every status request
+// takes CPU away from the generator. Starts at 3 s, backs off to 15 s.
+const WATCH_INTERVAL_MS = 3000;
+const WATCH_MAX_INTERVAL_MS = 15000;
 
 function parseServerTime(value) {
   const t = value ? Date.parse(value) : NaN;
@@ -82,7 +85,7 @@ function parseServerTime(value) {
 
 function GeneratePanel({ onGenerated }) {
   const toast = useToast();
-  const { isAdmin } = useAuth();
+  const { canEdit: isAdmin } = useAuth();
   const { execute, isSubmitting } = useMutation(runScheduler);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [result, setResult] = useState(null);
@@ -166,9 +169,13 @@ function GeneratePanel({ onGenerated }) {
           return;
         }
       }
-      if (!cancelled) timer = setTimeout(tick, WATCH_INTERVAL_MS);
+      if (!cancelled) {
+        delay = Math.min(WATCH_MAX_INTERVAL_MS, Math.round(delay * 1.5));
+        timer = setTimeout(tick, delay);
+      }
     }
-    timer = setTimeout(tick, WATCH_INTERVAL_MS);
+    let delay = WATCH_INTERVAL_MS;
+    timer = setTimeout(tick, delay);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
@@ -237,7 +244,7 @@ function GeneratePanel({ onGenerated }) {
         <Button
           onClick={() => setConfirmOpen(true)}
           disabled={busy || !isAdmin}
-          title={!isAdmin ? "Admin role required to generate timetable" : undefined}
+          title={!isAdmin ? "Admin or coordinator role required to generate timetable" : undefined}
           size="lg"
         >
           {busy ? (

@@ -110,8 +110,12 @@ export function AppSidebar({ onOpenSearch }) {
       {/* Main Nav Content grouped by section */}
       <SidebarContent className="px-2 pt-1 pb-2 group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-2">
         {NAV_GROUPS.map((group) => {
-          const isAdmin = (user?.role || "admin") === "admin";
-          const visibleItems = group.items.filter((item) => !item.adminOnly || isAdmin);
+          const role = user?.role || "admin";
+          const isAdmin = role === "admin";
+          const canEdit = isAdmin || role === "coordinator";
+          const visibleItems = group.items.filter(
+            (item) => (!item.adminOnly || isAdmin) && (!item.editorOnly || canEdit)
+          );
           if (visibleItems.length === 0) return null;
           return (
             <SidebarGroup key={group.label} className="py-1 group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-1">

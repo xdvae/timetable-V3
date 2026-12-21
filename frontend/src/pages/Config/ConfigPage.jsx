@@ -601,7 +601,7 @@ const RESET_OPTIONS = [
 /** Danger zone: wipe institution data to start fresh (settings/accounts kept). */
 function DangerZone() {
   const toast = useToast();
-  const { isAdmin } = useAuth();
+  const { canEdit: isAdmin } = useAuth();
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState("all");
   const [typed, setTyped] = useState("");
@@ -631,7 +631,7 @@ function DangerZone() {
           variant="destructive"
           onClick={() => setOpen(true)}
           disabled={!isAdmin}
-          title={!isAdmin ? "Admin role required" : undefined}
+          title={!isAdmin ? "Admin or coordinator role required" : undefined}
         >
           <Trash2 aria-hidden="true" />
           Delete data…

@@ -139,7 +139,7 @@ def _clean_periods(raw):
 
 
 @config_bp.route("/config", methods=["POST"])
-@require_role("admin")
+@require_role("admin", "coordinator")
 def api_config_save():
     # Same fields and blank-break-means-0 rule as the Jinja config form.
     data = _data()

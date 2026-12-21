@@ -74,7 +74,7 @@ def api_locked_blocks_list():
 
 
 @locked_blocks_bp.route("/locked-blocks", methods=["POST"])
-@require_role("admin")
+@require_role("admin", "coordinator")
 def api_locked_block_create():
     """CREATE: validate + atomically persist LockedBlock + ScheduledClass.
 
@@ -127,7 +127,7 @@ def api_locked_block_create():
 
 
 @locked_blocks_bp.route("/locked-blocks/<int:bid>/delete", methods=["POST"])
-@require_role("admin")
+@require_role("admin", "coordinator")
 def api_locked_block_delete(bid):
     """DELETE/CANCEL: atomically remove a LockedBlock + its ScheduledClass.
 

@@ -167,16 +167,20 @@ class TestSupabaseAuthAndRBAC(unittest.TestCase):
             )
             self.assertEqual(r_post.status_code, 201)
 
-            # Coordinator cannot update Config, run solver, or manage staff
+            # Coordinators (teachers) run the timetable: they may update
+            # Config and start the solver, but never manage staff or wipe data.
             cfg = self.client.post(
                 "/api/config",
-                json={"session_name": "Hacked"},
+                json={"session_name": "Term"},
                 headers=self._auth_headers(self.coord_id),
             )
-            self.assertEqual(cfg.status_code, 403)
+            self.assertNotEqual(cfg.status_code, 403)
 
             run = self.client.post("/api/schedule/run", headers=self._auth_headers(self.coord_id))
-            self.assertEqual(run.status_code, 403)
+            self.assertNotEqual(run.status_code, 403)
+
+            reset = self.client.post("/api/admin/reset-data", headers=self._auth_headers(self.coord_id))
+            self.assertEqual(reset.status_code, 403)
 
             staff = self.client.get("/api/staff", headers=self._auth_headers(self.coord_id))
             self.assertEqual(staff.status_code, 403)

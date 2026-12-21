@@ -153,7 +153,7 @@ def _parse_result(raw):
 
 
 @timetable_bp.route("/schedule/quick-fix", methods=["POST"])
-@require_role("admin")
+@require_role("admin", "coordinator")
 def api_schedule_quick_fix():
     """Apply one of the choices offered with a 'can't fit' problem."""
     data = request.get_json(silent=True) or {}
@@ -216,7 +216,7 @@ def api_schedule_status():
 
 # --------------------------------------------------------------- generation
 @timetable_bp.route("/schedule/run", methods=["POST"])
-@require_role("admin")
+@require_role("admin", "coordinator")
 def api_schedule_run():
     # Acquire DB-backed solver lock to prevent concurrent runs across workers.
     # The advisory lock makes check-then-insert atomic: two admins clicking

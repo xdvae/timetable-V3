@@ -26,7 +26,7 @@ export const NAV_GROUPS = [
   {
     label: "Setup",
     items: [
-      { to: "/config", label: "Config", icon: SlidersHorizontal, adminOnly: true },
+      { to: "/config", label: "Config", icon: SlidersHorizontal, editorOnly: true },
       { to: "/rooms", label: "Rooms", icon: DoorOpen },
     ],
   },
@@ -49,7 +49,7 @@ export const NAV_GROUPS = [
   },
   {
     label: "Data",
-    items: [{ to: "/import", label: "Import CSV", icon: Upload, adminOnly: true }],
+    items: [{ to: "/import", label: "Import CSV", icon: Upload, editorOnly: true }],
   },
   {
     label: "Timetable",
