@@ -1,8 +1,8 @@
 {
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://timetable-v3.onrender.com/api/:path*" },
-    { "source": "/export/:path*", "destination": "https://timetable-v3.onrender.com/export/:path*" },
-    { "source": "/import/sample/:path*", "destination": "https://timetable-v3.onrender.com/import/sample/:path*" },
+    { "source": "/api/:path*", "destination": "https://unischedule-api-s770.onrender.com/api/:path*" },
+    { "source": "/export/:path*", "destination": "https://unischedule-api-s770.onrender.com/export/:path*" },
+    { "source": "/import/sample/:path*", "destination": "https://unischedule-api-s770.onrender.com/import/sample/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "headers": [
