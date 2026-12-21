@@ -239,7 +239,7 @@ function GeneratePanel({ onGenerated }) {
     <Panel
       accent="brass"
       title="Generate the timetable"
-      description="Runs the scheduler against everything currently entered. Usually takes a few seconds to under a minute."
+      description="Runs the scheduler against everything currently entered. On the free server this takes about 3–5 minutes; you can keep working meanwhile."
       actions={
         <Button
           onClick={() => setConfirmOpen(true)}
@@ -333,7 +333,7 @@ function GeneratePanel({ onGenerated }) {
             <DialogTitle>Generate timetable?</DialogTitle>
             <DialogDescription>
               Runs the scheduler against everything currently entered. This replaces the current
-              timetable. Usually takes a few seconds to under a minute.
+              timetable. On the free server this takes about 3–5 minutes; you can keep working meanwhile.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
