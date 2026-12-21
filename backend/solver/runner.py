@@ -30,6 +30,22 @@ from backend.solver.hard_constraints import apply_hard_constraints
 from backend.solver.soft_objectives import build_objective
 
 
+_MODE = threading.local()
+
+
+def greedy_timetable(**kwargs):
+    """Complete timetable from the greedy builder alone, or ("UNKNOWN", [], why).
+
+    Uses a few MB and a couple of CPU-seconds, so it works on the smallest
+    server. Same inputs/outputs as run_scheduler (room pooling included).
+    """
+    _MODE.greedy_only = True
+    try:
+        return run_scheduler(**kwargs)
+    finally:
+        _MODE.greedy_only = False
+
+
 def run_scheduler(assignments, rooms, faculty_unavailable, days, num_periods,
                   break_after, max_consecutive, time_limit_seconds=30,
                   locked_placements=None, specialization_data=None,
@@ -153,6 +169,17 @@ def _solve_phased(assignments, rooms, faculty_unavailable, days, num_periods,
     if os.environ.get("SOLVER_PHASED", "1") == "0":
         return _run_scheduler_core(*args, time_limit_seconds,
                                    allow_unplaced=allow_unplaced, **common)
+    if getattr(_MODE, "greedy_only", False):
+        weekdays = [d for d in days if d in ("Mon", "Tue", "Wed", "Thu", "Fri")]
+        if objective_style == "balanced" and 0 < len(weekdays) < len(days):
+            st, pl, msg = _run_scheduler_core(
+                assignments, rooms, faculty_unavailable, weekdays, num_periods,
+                break_after, max_consecutive, time_limit_seconds,
+                objective_mode="greedy", **common)
+            if st == "FEASIBLE":
+                return st, pl, msg
+        return _run_scheduler_core(*args, time_limit_seconds,
+                                   objective_mode="greedy", **common)
     t0 = time.monotonic()
     left = lambda: time_limit_seconds - (time.monotonic() - t0)
     dbg = os.environ.get("SOLVER_DEBUG") == "1"
@@ -596,6 +623,40 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
                     x[(s_idx, day, start, room.id)] = var
                     session_options[s_idx].append((day, start, room.id))
 
+    if objective_mode == "greedy":
+        # Low-memory fallback: the greedy builder alone (no CP-SAT model is
+        # built). Only used when it can honour every hard rule by itself:
+        # no specialization cohorts, no locked blocks, lunch not a hard rule.
+        if any(is_spec_idx) or locked_placements or (lunch_window and not lunch_soft):
+            return "UNKNOWN", [], "greedy fallback not applicable"
+        from backend.solver.greedy import build_greedy_hint, score_timetable
+        budget = float(os.environ.get("SOLVER_GREEDY_SECONDS", "20"))
+        t_end = time.monotonic() + budget
+        hint, best = None, None
+        seed = 7
+        # Several randomised greedy builds; keep the most compact complete one
+        # (fewest gaps, a free lunch period, light days).
+        while True:
+            cand = build_greedy_hint(
+                sessions, session_options, days, num_periods, break_after,
+                max_consecutive, room_capacity=room_capacity, seed=seed,
+                time_budget=max(1.0, min(4.0, t_end - time.monotonic())),
+                avoid_periods=lunch_window)
+            if len(cand) == len(sessions):
+                sc = score_timetable(sessions, cand, lunch_window)
+                if best is None or sc < best:
+                    hint, best = cand, sc
+            seed += 1
+            if time.monotonic() >= t_end or seed > 7 + 200:
+                break
+        if hint is None:
+            return "UNKNOWN", [], "greedy could not place every class"
+        placements = [{"assignment_id": sessions[i]["assignment_id"],
+                       "day": hint[i][0], "start_period": hint[i][1],
+                       "length": sessions[i]["length"], "room_id": hint[i][2]}
+                      for i in range(len(sessions))]
+        return "FEASIBLE", placements, None
+
     lunch_skips = []
     err = apply_hard_constraints(
         model, sessions, session_options, x, is_spec_idx,
@@ -705,6 +766,14 @@ def _run_scheduler_core(assignments, rooms, faculty_unavailable, days, num_perio
     except ValueError:
         max_workers = _default_workers()
     solver.parameters.num_search_workers = max(1, max_workers)
+    try:
+        cap = int(os.environ.get("SOLVER_MAX_MEMORY_MB") or 0)
+    except ValueError:
+        cap = 0
+    if cap > 0:
+        # CP-SAT stops the search (keeping its best timetable) instead of
+        # growing past this, so a small server is never pushed out of memory.
+        solver.parameters.max_memory_in_mb = cap
     # repair_hint makes one worker start from the hinted timetable. OR-Tools
     # aborts the whole process ("fixed_search != nullptr") if it is combined
     # with several workers, so only use it single-threaded.

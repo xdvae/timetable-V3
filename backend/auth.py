@@ -135,7 +135,10 @@ def _maybe_bootstrap_admin(profile) -> None:
     if profile.role == "admin" or not profile.is_active:
         return
     email = (profile.email or "").lower()
-    listed = email in _bootstrap_admin_emails()
+    listed_emails = _bootstrap_admin_emails()
+    listed = email in listed_emails
+    if listed_emails and not listed:
+        return  # admins are named explicitly: nobody else is ever auto-promoted
     if _ADMIN_EXISTS and not listed:
         return  # fast path: no extra query for viewers once an admin exists
     from backend.helpers import advisory_xact_lock
@@ -217,12 +220,18 @@ def resolve_authenticated_user():
             meta = claims.get("user_metadata") or {}
             email = (claims.get("email") or "").strip().lower() or f"{user_id}@pending.local"
             full_name = (meta.get("full_name") or "").strip() if isinstance(meta, dict) else ""
+            # NEW_USERS_ACTIVE=0: someone who signs up on their own waits
+            # (deactivated) until an admin turns their access on in Staff.
+            # Bootstrap admins are always active.
+            approve = (os.environ.get("NEW_USERS_ACTIVE", "1").strip().lower()
+                       not in ("0", "false", "no", "off")
+                       or email in _bootstrap_admin_emails())
             profile = UserProfile(
                 id=str(user_id),
                 email=email,
                 full_name=full_name,
                 role="viewer",
-                is_active=True,
+                is_active=approve,
             )
             db.session.add(profile)
             try:

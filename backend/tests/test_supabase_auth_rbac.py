@@ -92,6 +92,36 @@ class TestSupabaseAuthAndRBAC(unittest.TestCase):
         self.assertTrue(profile.is_active)
         self.assertEqual(profile.role, "viewer")
 
+    def test_new_signups_wait_for_approval_when_configured(self):
+        new_id, boss_id = str(uuid.uuid4()), str(uuid.uuid4())
+        env = {"NEW_USERS_ACTIVE": "0", "BOOTSTRAP_ADMIN_EMAILS": "boss@uni.edu"}
+        with mock.patch.dict(os.environ, env):
+            with mock.patch("backend.auth.verify_supabase_jwt",
+                            return_value={"sub": new_id, "email": "stranger@x.com"}):
+                resp = self.client.get("/api/me", headers=self._auth_headers(new_id))
+            self.assertEqual(resp.status_code, 403)
+            prof = self.m.db.session.get(self.m.UserProfile, new_id)
+            self.assertFalse(prof.is_active)
+            self.assertEqual(prof.role, "viewer")
+            # the named admin is active and promoted on first sign-in
+            with mock.patch("backend.auth.verify_supabase_jwt",
+                            return_value={"sub": boss_id, "email": "boss@uni.edu"}):
+                resp = self.client.get("/api/me", headers=self._auth_headers(boss_id))
+            self.assertEqual(resp.status_code, 200)
+            boss = self.m.db.session.get(self.m.UserProfile, boss_id)
+            self.assertTrue(boss.is_active)
+            self.assertEqual(boss.role, "admin")
+
+    def test_unlisted_users_never_auto_promoted_when_admins_are_named(self):
+        self.m.UserProfile.query.filter_by(role="admin").delete()
+        self.m.db.session.commit()
+        new_id = str(uuid.uuid4())
+        with mock.patch.dict(os.environ, {"BOOTSTRAP_ADMIN_EMAILS": "boss@uni.edu"}):
+            with mock.patch("backend.auth.verify_supabase_jwt",
+                            return_value={"sub": new_id, "email": "first@x.com"}):
+                self.client.get("/api/me", headers=self._auth_headers(new_id))
+        self.assertEqual(self.m.db.session.get(self.m.UserProfile, new_id).role, "viewer")
+
     def test_inactive_user_returns_403(self):
         with self._mock_jwt(self.inactive_id):
             resp = self.client.get("/api/me", headers=self._auth_headers(self.inactive_id))

@@ -11,7 +11,8 @@ time *improving* it.
 The greedy respects every hard rule the model enforces for normal sessions
 (room / faculty / group no-overlap, section <-> lab-group hierarchy, break
 geometry via the precomputed options, max consecutive teaching per segment,
-and at most two consecutive theory periods per section). It never decides
+at most two consecutive theory periods per section, electives vs regular
+classes, and at most one lab of the same subject per group per day). It never decides
 the outcome on its own: CP-SAT validates the hint against the real model, so
 a wrong or partial hint can only slow the search down, never produce an
 invalid timetable.
@@ -43,6 +44,9 @@ class _State:
         self.theory = defaultdict(dict)   # (section_key, day) -> {period: idx}
         self.day_load = defaultdict(int)  # (group_key, day) -> periods
         self.placed: Dict[int, Tuple] = {}
+        # (assignment_id, day) -> {idx}: a group takes at most one lab of the
+        # same subject per day (mirrors the model's hard lab rule).
+        self.lab_day = defaultdict(set)
         # (cohort, "E"|"C", day, period) -> {idx}: electives vs regular classes
         self.side = defaultdict(set)
         self.elective_cohorts = {s.get("cohort") for s in sessions
@@ -109,6 +113,8 @@ class _State:
             if coh in self.elective_cohorts:
                 other = "C" if s.get("elective") else "E"
                 out.update(self.side.get((coh, other, d, p), ()))
+        if s["session_type"] == "practical":
+            out.update(self.lab_day.get((s["assignment_id"], d), set()) - {i})
         if self.limit is not None:
             per = dict(self.fac_day[(s["faculty_id"], d)])
             for p in span:
@@ -141,6 +147,8 @@ class _State:
                 self.theory[(s["group_key"], d)][p] = i
             if s.get("cohort") in self.elective_cohorts:
                 self.side[(s["cohort"], "E" if s.get("elective") else "C", d, p)].add(i)
+        if s["session_type"] == "practical":
+            self.lab_day[(s["assignment_id"], d)].add(i)
         self.day_load[(s["group_key"], d)] += s["length"]
         self.placed[i] = opt
 
@@ -155,15 +163,22 @@ class _State:
             self.theory[(s["group_key"], d)].pop(p, None)
             if s.get("cohort") in self.elective_cohorts:
                 self.side[(s["cohort"], "E" if s.get("elective") else "C", d, p)].discard(i)
+        if s["session_type"] == "practical":
+            self.lab_day[(s["assignment_id"], d)].discard(i)
         self.day_load[(s["group_key"], d)] -= s["length"]
         return (d, st, r)
 
     def free_options(self, i: int, rng=None) -> List[Tuple]:
         gkey = self.sessions[i]["group_key"]
+        ln = self.sessions[i]["length"]
+        avoid = getattr(self, "avoid", ())
         opts = list(self.options[i])
         if rng is not None:
             rng.shuffle(opts)
-        opts.sort(key=lambda o: (self.day_load[(gkey, o[0])], o[1]))
+        # Prefer slots that keep the lunch period free, then lighter days,
+        # then earlier starts.
+        opts.sort(key=lambda o: (any(p in avoid for p in range(o[1], o[1] + ln)),
+                                 self.day_load[(gkey, o[0])], o[1]))
         return [o for o in opts if self.conflicts(i, o) == set()]
 
 
@@ -172,26 +187,31 @@ def build_greedy_hint(sessions: Sequence[Dict], session_options: Sequence[List[T
                       break_after: Optional[int], max_consecutive: Optional[int],
                       skip: Optional[set] = None,
                       time_budget: float = 4.0, seed: int = 7,
-                      room_capacity: Optional[Dict] = None) -> Dict[int, Tuple]:
+                      room_capacity: Optional[Dict] = None,
+                      avoid_periods: Optional[Sequence[int]] = None) -> Dict[int, Tuple]:
     """Return {session_index: (day, start, room_id)} for the sessions placed."""
     skip = skip or set()
     deadline = time.monotonic() + time_budget
     rng = random.Random(seed)
     st = _State(sessions, session_options, num_periods, break_after, max_consecutive,
                 room_capacity)
+    st.avoid = set(avoid_periods or ())
 
     # Tightness: options per period, and how loaded the session's teacher is.
     fac_load = defaultdict(int)
     for s in sessions:
         fac_load[s["faculty_id"]] += s["length"]
     todo = [i for i in range(len(sessions)) if i not in skip and session_options[i]]
-    todo.sort(key=lambda i: (len(session_options[i]) / max(1, sessions[i]["length"]),
+    vary = seed != 7  # seed 7 = the original deterministic build
+    noise = {i: (rng.random() * 0.25 if vary else 0.0) for i in todo}
+    todo.sort(key=lambda i: (len(session_options[i]) / max(1, sessions[i]["length"])
+                             * (1 + noise[i]),
                              -fac_load[sessions[i]["faculty_id"]],
                              -sessions[i]["length"]))
 
     unplaced: List[int] = []
     for i in todo:
-        free = st.free_options(i)
+        free = st.free_options(i, rng if vary else None)
         if free:
             st.place(i, free[0])
         else:
@@ -248,3 +268,26 @@ def build_greedy_hint(sessions: Sequence[Dict], session_options: Sequence[List[T
                     still.remove(i)
         unplaced = still
     return dict(st.placed)
+
+
+def score_timetable(sessions, placed, lunch_window=None):
+    """Lower is better: idle gaps inside each group's and teacher's day,
+    days with no free lunch period, and uneven day loads."""
+    lunch = set(lunch_window or [])
+    occ = defaultdict(set)
+    for i, (d, st, _r) in placed.items():
+        s = sessions[i]
+        for p in range(st, st + s["length"]):
+            occ[("g", s["group_key"], d)].add(p)
+            occ[("f", s["faculty_id"], d)].add(p)
+            if s.get("parent_section_key"):
+                occ[("g", s["parent_section_key"], d)].add(p)
+    score = 0
+    for (kind, _k, _d), ps in occ.items():
+        gaps = (max(ps) - min(ps) + 1) - len(ps)
+        score += gaps * (3 if kind == "g" else 2)
+        if lunch and lunch <= ps:
+            score += 10
+        if len(ps) > 6:
+            score += 2 * (len(ps) - 6)
+    return score

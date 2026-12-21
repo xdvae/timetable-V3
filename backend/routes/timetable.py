@@ -228,7 +228,9 @@ def api_schedule_run():
     advisory_xact_lock("solver-run")
     # A run whose worker died (OOM, deploy, gunicorn timeout) is reclaimed
     # after 3 minutes instead of blocking generation for everyone.
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=_solver_time_limit() + 120)
+    from backend.solver.safe_run import wall_time_limit
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        seconds=wall_time_limit(_solver_time_limit()) + 300)
     active_run = SolverRun.query.filter(
         SolverRun.status.in_(["queued", "running"]),
     ).order_by(SolverRun.id.desc()).first()
@@ -513,7 +515,8 @@ def _solve_and_finish(run_record_id, solve_args, locked_ids, _assign_spec,
             db.session.commit()
 
     try:
-        future = _SOLVER_EXECUTOR.submit(api_facade.run_scheduler, **solve_args)
+        from backend.solver.safe_run import run_safely
+        future = _SOLVER_EXECUTOR.submit(run_safely, api_facade.run_scheduler, solve_args)
         status, placements, message = future.result()
     except Exception as exc:
         _fail_run(str(exc))
